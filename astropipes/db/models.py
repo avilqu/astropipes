@@ -164,6 +164,22 @@ class FollowUpFilter(Base):
         return f"<FollowUpFilter(target={self.target_name!r}, filter={self.filter_name!r})>"
 
 
+class ReferenceStack(Base):
+    """Session stack chosen as the REF of region comparisons for a target and filter
+    (without one, the oldest stack is used)."""
+    __tablename__ = 'reference_stacks'
+
+    target_name = Column(String, primary_key=True)
+    filter_name = Column(String, primary_key=True)
+    stack_path = Column(String, nullable=False)
+
+    def __repr__(self):
+        return (
+            f"<ReferenceStack(target={self.target_name!r}, filter={self.filter_name!r}, "
+            f"path={self.stack_path!r})>"
+        )
+
+
 class MPCLog(Base):
     """Model representing a Minor Planet Center observation log entry."""
     __tablename__ = 'mpc_log'

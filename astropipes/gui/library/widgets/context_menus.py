@@ -6,7 +6,10 @@ from astropipes.gui.library.threads import PlatesolvingThread
 from astropipes.gui.library.threads import CalibrationThread
 from astropipes.workflows.library import delete_library_file
 
-def build_single_file_menu(parent=None, show_header_callback=None, show_image_callback=None, solve_image_callback=None, calibrate_and_compare_callback=None, delete_file_callback=None):
+def build_single_file_menu(parent=None, show_header_callback=None, show_image_callback=None, solve_image_callback=None, calibrate_and_compare_callback=None, delete_file_callback=None, reference_callback=None, is_reference=False):
+    """reference_callback(use: bool): session stacks only; adds "Use as reference", or
+    "Clear reference" when is_reference is "chosen" (a disabled note when it is "oldest",
+    the default reference)."""
     menu = QMenu(parent)
     show_image_action = QAction("Show in FITS viewer", menu)
     font = show_image_action.font()
@@ -15,6 +18,20 @@ def build_single_file_menu(parent=None, show_header_callback=None, show_image_ca
     if show_image_callback:
         show_image_action.triggered.connect(show_image_callback)
     menu.addAction(show_image_action)
+
+    if reference_callback:
+        menu.addSeparator()
+        if is_reference == "oldest":
+            ref_action = QAction("Reference (oldest stack, default)", menu)
+            ref_action.setEnabled(False)
+        elif is_reference:
+            ref_action = QAction("Clear reference (use oldest stack)", menu)
+            ref_action.triggered.connect(lambda: reference_callback(False))
+        else:
+            ref_action = QAction("Use as reference", menu)
+            ref_action.triggered.connect(lambda: reference_callback(True))
+        ref_action.setToolTip("REF of this target's region comparisons in this stack's filter")
+        menu.addAction(ref_action)
     
     # Add separator before calibration action
     menu.addSeparator()

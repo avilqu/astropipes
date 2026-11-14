@@ -484,7 +484,7 @@ class FitsTableWidget(QTableWidget):
         # Filename (extract from path)
         filename = os.path.basename(fits_file.path)
         filename_item = QTableWidgetItem(filename)
-        filename_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        filename_item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         filename_item.setToolTip(fits_file.path)
         # Store file data in the filename item
         filename_item.setData(Qt.ItemDataRole.UserRole, {

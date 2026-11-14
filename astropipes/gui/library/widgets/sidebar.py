@@ -117,8 +117,8 @@ class LeftPanel(QWidget):
         self.calibration_item.addChild(self.flats_item)
         self.menu_tree.addTopLevelItem(self.calibration_item)
 
-        # Populate targets and dates immediately (ordered by last image taken)
-        for target in db.get_unique_targets_by_last_image():
+        # Populate targets (alphabetical) and dates immediately
+        for target in sorted(db.get_unique_targets(), key=str.lower):
             count = len(
                 [
                     f
@@ -216,17 +216,18 @@ class LeftPanel(QWidget):
         item.setForeground(0, self.darker_brush)
 
     def _repopulate_follow_up_children(self):
-        """Refresh Follow-up subtree from the database."""
+        """Refresh Follow-up subtree from the database (most recent image first)."""
         self.followup_item.takeChildren()
         db = get_db_manager()
+        rows = []
         for target in db.follow_up_get_targets():
-            n = len(
-                [
-                    f
-                    for f in db.get_files_by_target(target)
-                    if is_session_stack_fits_file(f)
-                ]
-            )
+            files = db.get_files_by_target(target)
+            n = sum(1 for f in files if is_session_stack_fits_file(f))
+            latest = max((f.date_obs for f in files if f.date_obs), default=None)
+            rows.append((target, n, latest))
+        rows.sort(key=lambda r: r[0].lower())  # alphabetical tie-break
+        rows.sort(key=lambda r: r[2] or datetime.min, reverse=True)
+        for target, n, _ in rows:
             item = QTreeWidgetItem(self.followup_item, [f"{target} ({n})"])
             item.setData(0, Qt.ItemDataRole.UserRole, target)
             item.setForeground(0, self.darker_brush)
@@ -850,8 +851,8 @@ class LeftPanel(QWidget):
         # Remove all children from targets and dates
         self.targets_item.takeChildren()
         self.dates_item.takeChildren()
-        # Repopulate targets (ordered by last image taken)
-        for target in db.get_unique_targets_by_last_image():
+        # Repopulate targets (alphabetical)
+        for target in sorted(db.get_unique_targets(), key=str.lower):
             count = len(
                 [
                     f

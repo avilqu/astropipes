@@ -14,6 +14,7 @@ from .models import (
     Run,
     MPCLog,
     FollowUpFilter,
+    ReferenceStack,
     RegionOfInterest,
     RegionView,
 )
@@ -449,6 +450,11 @@ class DatabaseManager:
             for row in session.query(FollowUpFilter).filter(FollowUpFilter.target_name == old_target).all():
                 session.delete(row)
                 session.add(FollowUpFilter(target_name=new_target, filter_name=row.filter_name))
+            for row in session.query(ReferenceStack).filter(ReferenceStack.target_name == old_target).all():
+                session.delete(row)
+                session.add(ReferenceStack(
+                    target_name=new_target, filter_name=row.filter_name, stack_path=moved(row.stack_path)
+                ))
 
             for region in regions:
                 region.target = new_target
@@ -515,6 +521,45 @@ class DatabaseManager:
                 .all()
             )
             return [r[0] for r in rows]
+        finally:
+            session.close()
+
+    def set_reference_stack(self, target_name: str, filter_name: str, stack_path: str) -> None:
+        """Use stack_path as the REF of region comparisons for target_name in filter_name
+        (replaces an earlier choice for the same target and filter)."""
+        session = self.get_session()
+        try:
+            session.merge(ReferenceStack(
+                target_name=target_name, filter_name=filter_name, stack_path=stack_path
+            ))
+            session.commit()
+        except SQLAlchemyError:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def clear_reference_stack(self, target_name: str, filter_name: str) -> None:
+        """Go back to the oldest stack as REF for target_name in filter_name."""
+        session = self.get_session()
+        try:
+            session.query(ReferenceStack).filter(
+                ReferenceStack.target_name == target_name,
+                ReferenceStack.filter_name == filter_name,
+            ).delete()
+            session.commit()
+        except SQLAlchemyError:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def get_reference_stack(self, target_name: str, filter_name: str):
+        """Path of the stack chosen as REF for target_name in filter_name, or None."""
+        session = self.get_session()
+        try:
+            row = session.get(ReferenceStack, (target_name, filter_name))
+            return row.stack_path if row else None
         finally:
             session.close()
 

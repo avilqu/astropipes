@@ -5,7 +5,7 @@ SQLite engine for the library database: connection settings, table creation and 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.pool import NullPool
 
-from .models import Base, FollowUpFilter, MPCLog, RegionOfInterest, RegionView, Run
+from .models import Base, FollowUpFilter, MPCLog, ReferenceStack, RegionOfInterest, RegionView, Run
 
 
 def create_database_engine(db_path: str):
@@ -92,3 +92,6 @@ def migrate_database(engine):
     if 'region_views' not in existing_tables:
         RegionView.__table__.create(engine, checkfirst=True)
         print("Created 'region_views' table")
+    if 'reference_stacks' not in existing_tables:
+        ReferenceStack.__table__.create(engine, checkfirst=True)
+        print("Created 'reference_stacks' table")

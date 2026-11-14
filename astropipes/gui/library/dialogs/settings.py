@@ -166,6 +166,10 @@ class SettingsDialog(QDialog):
 
         self.load_settings()
 
+        # Open 50% wider and taller than the natural layout size
+        size = self.sizeHint().expandedTo(self.minimumSize())
+        self.resize(int(size.width() * 1.5), int(size.height() * 1.5))
+
     # --- Widgets ---
 
     def _build_tab(self, settings):

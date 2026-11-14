@@ -42,7 +42,7 @@ class FITSViewer(
     def __init__(self, fits_path=None):
         super().__init__()
         self.setWindowTitle("Astropipes FITS Viewer")
-        self.setGeometry(100, 100, 1000, 800)
+        self.setGeometry(100, 100, 1010, 810)
         
         # Set global stylesheet for better disabled state visibility
         self.setStyleSheet("""

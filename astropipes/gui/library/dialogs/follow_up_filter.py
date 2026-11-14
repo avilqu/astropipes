@@ -12,8 +12,9 @@ from PyQt6.QtCore import Qt
 
 
 class FollowUpFilterDialog(QDialog):
-    def __init__(self, parent, target_name: str, filter_names: list):
+    def __init__(self, parent, target_name: str, filter_names: list, preselected=None):
         super().__init__(parent)
+        preselected = set(preselected or ())
         self.setWindowTitle(f"Follow-up filters — {target_name}")
         self._selected = []
         layout = QVBoxLayout(self)
@@ -27,7 +28,9 @@ class FollowUpFilterDialog(QDialog):
         for fn in filter_names:
             item = QListWidgetItem(fn)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Unchecked)
+            item.setCheckState(
+                Qt.CheckState.Checked if fn in preselected else Qt.CheckState.Unchecked
+            )
             self.list_widget.addItem(item)
         layout.addWidget(self.list_widget)
         buttons = QDialogButtonBox(

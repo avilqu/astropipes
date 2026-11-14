@@ -187,7 +187,9 @@ class MasterDarksTableWidget(MainFitsTableWidget):
             # Attach calibration object to first cell
             items[0].setData(Qt.ItemDataRole.UserRole, {'calibration': dark, 'is_calibration': True})
             for col, item in enumerate(items):
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter if col == 0 else Qt.AlignmentFlag.AlignCenter
+                )
                 self.setItem(row, col, item)
         self._apply_striping()
         self.blockSignals(False)
@@ -353,7 +355,9 @@ class MasterBiasTableWidget(MainFitsTableWidget):
             # Attach calibration object to first cell
             items[0].setData(Qt.ItemDataRole.UserRole, {'calibration': bias, 'is_calibration': True})
             for col, item in enumerate(items):
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter if col == 0 else Qt.AlignmentFlag.AlignCenter
+                )
                 self.setItem(row, col, item)
         self._apply_striping()
         self.blockSignals(False)
@@ -538,7 +542,9 @@ class MasterFlatsTableWidget(MainFitsTableWidget):
             # Attach calibration object to first cell
             items[0].setData(Qt.ItemDataRole.UserRole, {'calibration': flat, 'is_calibration': True})
             for col, item in enumerate(items):
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setTextAlignment(
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter if col == 0 else Qt.AlignmentFlag.AlignCenter
+                )
                 self.setItem(row, col, item)
         self._apply_striping()
         self.blockSignals(False)

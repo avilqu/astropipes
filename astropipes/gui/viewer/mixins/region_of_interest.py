@@ -1,9 +1,13 @@
 """Define and persist regions of interest from the FITS viewer."""
 
-from PyQt6.QtWidgets import QInputDialog, QMessageBox
+import json
+
+from PyQt6.QtWidgets import QDialog, QInputDialog, QMessageBox
 
 from astropipes.db import get_db_manager
 from astropipes.core.naming import normalize_object_name
+from astropipes.core.paths import is_session_stack_fits_file
+from astropipes.gui.library.dialogs.follow_up_filter import FollowUpFilterDialog
 from astropipes.regions.geometry import SkyRegion, pixel_bbox_for_region, region_in_image_field
 from astropipes.regions.views import target_from_fits_path
 
@@ -117,6 +121,79 @@ class RegionOfInterestMixin:
             items.append((region.name, bbox))
         return items
 
+    def _current_header_value(self, key):
+        """Return a keyword of the current image header as a stripped string, or None."""
+        h = getattr(self, "_current_header", None)
+        if not h:
+            return None
+        try:
+            if isinstance(h, str):
+                h = json.loads(h)
+            value = h.get(key)
+            if isinstance(value, (tuple, list)):
+                value = value[0]
+        except Exception:
+            return None
+        if value is None:
+            return None
+        value = str(value).strip()
+        return value or None
+
+    def _confirm_follow_up(self, target):
+        """
+        Warn when target is not flagged for follow-up. Returns True to go on saving the
+        region (Ignore, or target now flagged), False to cancel.
+        """
+        db = get_db_manager()
+        if db.follow_up_is_flagged(target):
+            return True
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Target not followed up")
+        box.setText(
+            f"Target '{target}' is not flagged for follow-up.\n\n"
+            "Its regions of interest only get views from session stacks, which are "
+            "generated for followed-up targets, and automatic processing ignores it."
+        )
+        ignore_btn = box.addButton("Ignore", QMessageBox.ButtonRole.AcceptRole)
+        mark_btn = box.addButton(
+            "Mark current Target as Followed up", QMessageBox.ButtonRole.ActionRole
+        )
+        cancel_btn = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(mark_btn)
+        box.setEscapeButton(cancel_btn)
+        box.exec()
+
+        clicked = box.clickedButton()
+        if clicked is ignore_btn:
+            return True
+        if clicked is not mark_btn:
+            return False
+
+        raw = [f for f in db.get_files_by_target(target) if not is_session_stack_fits_file(f)]
+        filters = {(f.filter_name or "Unknown") for f in raw}
+        current_filter = self._current_header_value("FILTER")
+        if current_filter:
+            filters.add(current_filter)
+        filters = sorted(filters) or ["Unknown"]
+
+        dlg = FollowUpFilterDialog(
+            self, target, filters, preselected=[current_filter] if current_filter else None
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+        selected = dlg.selected_filters()
+        if not selected:
+            QMessageBox.warning(self, "No selection", "Select at least one filter.")
+            return False
+        try:
+            db.follow_up_set_filters(target, selected)
+        except Exception as e:
+            QMessageBox.critical(self, "Follow-up flag failed", str(e))
+            return False
+        return True
+
     def on_roi_region_selected(self, img_x0, img_y0, img_x1, img_y1):
         width = abs(img_x1 - img_x0)
         height = abs(img_y1 - img_y0)
@@ -144,19 +221,10 @@ class RegionOfInterestMixin:
             return
 
         target = target_from_fits_path(self.loaded_files[self.current_file_index])
-        if not target and hasattr(self, "_current_header"):
-            import json
-            try:
-                h = self._current_header
-                if isinstance(h, str):
-                    h = json.loads(h)
-                obj = h.get("OBJECT")
-                if isinstance(obj, tuple):
-                    obj = obj[0]
-                if obj:
-                    target = normalize_object_name(str(obj))
-            except Exception:
-                pass
+        if not target:
+            obj = self._current_header_value("OBJECT")
+            if obj:
+                target = normalize_object_name(obj)
         if not target:
             target, ok2 = QInputDialog.getText(
                 self,
@@ -168,6 +236,11 @@ class RegionOfInterestMixin:
                     self.define_roi_action.setChecked(False)
                 return
             target = normalize_object_name(target.strip())
+
+        if not self._confirm_follow_up(target):
+            if hasattr(self, "define_roi_action"):
+                self.define_roi_action.setChecked(False)
+            return
 
         fits_path = self.loaded_files[self.current_file_index]
         try:

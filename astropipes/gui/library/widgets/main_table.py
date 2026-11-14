@@ -16,6 +16,10 @@ from astropipes.fits.header import get_fits_header_as_json
 from astropipes.gui.library.threads import PlatesolvingThread
 from astropipes.core.timefmt import to_display_time
 from astropipes.gui.common.launcher import launch_viewer
+from astropipes.gui.common.jobs import JobThread
+from astropipes.core.paths import is_session_stack_fits_file
+from astropipes.workflows.regions import effective_reference_stacks, set_reference_stack
+from astropipes.workflows.sessions import norm_path
 
 FITS_TABLE_HEADERS = [
     "Filename",
@@ -35,7 +39,7 @@ FITS_TABLE_HEADERS = [
     "DEC Center",
     "WCS Type",
 ]
-FITS_TABLE_COLUMN_WIDTHS = [200, 140, 100, 50, 52, 80, 60, 60, 60, 80, 60, 80, 80, 100, 100, 80]
+FITS_TABLE_COLUMN_WIDTHS = [260,140, 100, 50, 52, 80, 60, 60, 60, 80, 60, 80, 80, 100, 100, 80]
 FITS_TABLE_COUNT_COLUMN = 4
 
 
@@ -55,7 +59,7 @@ def add_fits_file_to_table_row(table: QTableWidget, row: int, fits_file):
     """Populate one row with the same cells as MainFitsTableWidget (Follow-up view)."""
     filename = os.path.basename(fits_file.path)
     filename_item = QTableWidgetItem(filename)
-    filename_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+    filename_item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     filename_item.setToolTip(fits_file.path)
     filename_item.setData(Qt.ItemDataRole.UserRole, fits_file.path)
     table.setItem(row, 0, filename_item)
@@ -178,6 +182,7 @@ class MainFitsTableWidget(QTableWidget):
         super().__init__(parent)
         self.fits_files = []
         self._show_stack_count_column = False
+        self._reference_stacks = {}
         self.init_table()
 
     def init_table(self):
@@ -204,6 +209,8 @@ class MainFitsTableWidget(QTableWidget):
         sorted_files = sorted(fits_files, key=lambda f: f.date_obs or '', reverse=True)
         self.setRowCount(len(sorted_files))
         self.verticalHeader().setDefaultSectionSize(30)
+        stack_targets = {f.target for f in sorted_files if is_session_stack_fits_file(f)}
+        self._reference_stacks = effective_reference_stacks(stack_targets) if stack_targets else {}
         for row, fits_file in enumerate(sorted_files):
             add_fits_file_to_table_row(self, row, fits_file)
             item = self.item(row, 0)
@@ -212,6 +219,11 @@ class MainFitsTableWidget(QTableWidget):
                     Qt.ItemDataRole.UserRole,
                     {"fits_file": fits_file, "is_file": True},
                 )
+                status = self._reference_stacks.get(norm_path(fits_file.path))
+                if status:
+                    how = "chosen" if status == "chosen" else "oldest stack, default"
+                    item.setText(f"★ {item.text()}")
+                    item.setToolTip(f"{fits_file.path}\nReference for region comparisons ({how})")
         # Set vertical header labels to row numbers (1-based)
         self.setVerticalHeaderLabels([str(i+1) for i in range(len(sorted_files))])
         apply_fits_table_striping(self)
@@ -303,6 +315,58 @@ class MainFitsTableWidget(QTableWidget):
         else:
             QMessageBox.warning(self, "Platesolving Failed", self._format_platesolving_result(result))
 
+    def _set_reference_stack(self, fits_file, use: bool):
+        """Use a session stack as REF of its target's region comparisons (or clear it), then
+        optionally rebuild the latest REF / NEW / DIFF files in a console window."""
+        if getattr(self, "_reference_thread", None) and self._reference_thread.isRunning():
+            QMessageBox.warning(self, "Busy", "A reference update is already running.")
+            return
+        name = os.path.basename(fits_file.path)
+        what = f"Use {name} as reference" if use else "Go back to the oldest stack as reference"
+        reply = QMessageBox.question(
+            self,
+            "Reference stack",
+            f"{what} for this target's region comparisons in its filter.\n\n"
+            "Regenerate the latest REF / NEW / DIFF files now?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply == QMessageBox.StandardButton.Cancel:
+            return
+        regenerate = reply == QMessageBox.StandardButton.Yes
+        refresh = lambda: self.populate_table(self.fits_files, self._show_stack_count_column)
+
+        if not regenerate:
+            res = set_reference_stack(fits_file.path, use, lambda _m: None, lambda: False, regenerate=False)
+            if not res.get("success"):
+                QMessageBox.warning(self, "Reference stack", str(res.get("error")))
+            refresh()
+            return
+
+        cw = ConsoleOutputWindow("Reference stack", self)
+        cw.clear_output()
+        cw.show_and_raise()
+        self._reference_thread = JobThread(
+            lambda log, should_cancel: set_reference_stack(fits_file.path, use, log, should_cancel)
+        )
+        self._reference_thread.output.connect(cw.append_text)
+
+        def on_finished(res):
+            cw.append_text("\n— Finished —\n")
+            cw.close_button.setEnabled(True)
+            if not res.get("success"):
+                QMessageBox.warning(self, "Reference stack", str(res.get("error")))
+            elif res.get("errors"):
+                QMessageBox.warning(
+                    self, "Reference stack",
+                    f"{len(res['errors'])} error(s) while regenerating. See console.",
+                )
+            refresh()
+
+        self._reference_thread.finished.connect(on_finished)
+        cw.cancel_requested.connect(self._reference_thread.stop)
+        self._reference_thread.start()
+
     def _show_context_menu(self, pos):
         selected_files = self.get_selected_fits_files()
         if len(selected_files) == 1:
@@ -346,7 +410,13 @@ class MainFitsTableWidget(QTableWidget):
             def delete_file():
                 delete_files_with_confirmation(self, selected_files, on_deletion_complete=self.database_refresh_requested.emit)
             
-            menu = build_single_file_menu(self, show_header_callback=show_header, show_image_callback=show_image, solve_image_callback=solve_image, calibrate_and_compare_callback=calibrate_and_compare, delete_file_callback=delete_file)
+            reference_callback = None
+            is_reference = False
+            if is_session_stack_fits_file(selected_files[0]):
+                reference_callback = lambda use: self._set_reference_stack(selected_files[0], use)
+                is_reference = self._reference_stacks.get(norm_path(selected_files[0].path))
+
+            menu = build_single_file_menu(self, show_header_callback=show_header, show_image_callback=show_image, solve_image_callback=solve_image, calibrate_and_compare_callback=calibrate_and_compare, delete_file_callback=delete_file, reference_callback=reference_callback, is_reference=is_reference)
         elif len(selected_files) > 1:
             from astropipes.gui.library.widgets.context_menus import platesolve_multiple_files
             def load_in_viewer():

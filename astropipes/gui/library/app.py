@@ -633,7 +633,7 @@ class AstroLibraryGUI(QMainWindow):
         self._region_views_thread.start()
 
     def latest_regions_update(self):
-        """Copy oldest and newest region-view PNGs for the latest observing session."""
+        """Copy the reference and newest region-view PNGs for the latest observing session."""
         if getattr(self, "_latest_regions_thread", None) and self._latest_regions_thread.isRunning():
             QMessageBox.warning(self, "Busy", "Latest regions update is already running.")
             return

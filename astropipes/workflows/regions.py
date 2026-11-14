@@ -1,6 +1,7 @@
 """
 Region-of-interest workflows: PNG views of regions on session stacks (recorded in the library),
-and export of the oldest / newest view per region for the latest session.
+and export of the REF / NEW views per region for the latest session. REF is the oldest stack in
+NEW's filter, unless a stack was chosen as reference for the target and filter.
 """
 
 import os
@@ -13,6 +14,7 @@ from astropy.io import fits
 
 from astropipes.config import settings
 from astropipes.core import paths
+from astropipes.core.naming import normalize_object_name
 from astropipes.db import get_db_manager
 from astropipes.processing.difference import difference_region, write_difference_fits
 from astropipes.regions.geometry import SkyRegion, crop_region_from_fits, region_in_image_field
@@ -138,7 +140,7 @@ def update_region_views_for_new_stacks(target, new_stack_paths, dest_dir: Path, 
     """
     PNG views of the target's regions on all of its session stacks (only missing PNGs are
     written; the stretch stays shared across all stacks), then, for each region seen on one of
-    new_stack_paths, copy the oldest view (REF) and the newest view on a new stack (NEW) into
+    new_stack_paths, copy the reference view (REF, see _reference_view) and the newest view on a new stack (NEW) into
     dest_dir, overwriting earlier copies.
     """
     results = {"success": True, "regions": 0, "generated": 0, "exported": 0, "errors": []}
@@ -172,7 +174,7 @@ def update_region_views_for_new_stacks(target, new_stack_paths, dest_dir: Path, 
         views.sort(key=_view_sort_key)
         new_views.sort(key=_view_sort_key)
         new_view = new_views[-1]
-        ref_view = _reference_view(views, new_view)
+        ref_view = _reference_view(views, new_view, region.target, log)
         copied, errs = export_region_pair(region, ref_view, new_view, dest_dir, log, overwrite=True)
         results["exported"] += copied
         results["errors"].extend(errs)
@@ -197,14 +199,39 @@ def _stack_filter(stack_fits_path) -> str:
         return ""
 
 
-def _reference_view(views, new_view):
-    """Oldest of the date-sorted views in the same filter as new_view (oldest of all if none)."""
+def _reference_view(views, new_view, target, log=None):
+    """
+    REF view for new_view among the date-sorted views: the view on the stack chosen as
+    reference for target in new_view's filter ("Use as reference"), if there is one other than
+    new_view; otherwise the oldest view in that filter, or the oldest of all if none.
+    With log, the choice is logged.
+    """
     new_filter = _stack_filter(new_view.stack_fits_path)
+    ref = None
     if new_filter:
-        for v in views:
-            if _stack_filter(v.stack_fits_path) == new_filter:
-                return v
-    return views[0]
+        pinned = norm_path(get_db_manager().get_reference_stack(target, new_filter))
+        if pinned and pinned != norm_path(new_view.stack_fits_path):
+            ref = next((v for v in views if norm_path(v.stack_fits_path) == pinned), None)
+        if ref is None:
+            ref = next((v for v in views if _stack_filter(v.stack_fits_path) == new_filter), None)
+    ref = ref or views[0]
+    if log:
+        _log_reference(log, ref, target)
+    return ref
+
+
+def _is_reference_stack(stack_path, target) -> bool:
+    """True if stack_path is the stack chosen as reference for target in its filter."""
+    filter_name = _stack_filter(stack_path)
+    if not filter_name:
+        return False
+    pinned = get_db_manager().get_reference_stack(target, filter_name)
+    return bool(pinned) and norm_path(pinned) == norm_path(stack_path)
+
+
+def _log_reference(log, ref_view, target):
+    reason = "reference" if _is_reference_stack(ref_view.stack_fits_path, target) else "oldest"
+    log(f"    REF: {os.path.basename(ref_view.stack_fits_path)} ({reason})\n")
 
 
 def _region_export_filename(region_name: str, role: str) -> str:
@@ -313,7 +340,7 @@ def _stack_in_session_window(stack, session_start: datetime, session_end: dateti
 def run_latest_regions_update(log=None, should_cancel=None) -> dict:
     """
     Find the latest observing session, its session stacks and region views, then copy
-    the oldest and newest PNG per region into PROCESSED_PATH/regions/ (flat folder),
+    the reference (see _reference_view) and newest PNG per region into PROCESSED_PATH/regions/ (flat folder),
     as RegionName-REF.png and RegionName-NEW.png for easy alphabetical browsing.
     """
     log = log or (lambda _m: None)
@@ -398,12 +425,13 @@ def run_latest_regions_update(log=None, should_cancel=None) -> dict:
         all_views.sort(key=_view_sort_key)
         session_views.sort(key=_view_sort_key)
         new_view = session_views[-1]
-        ref_view = _reference_view(all_views, new_view)
+        ref_view = _reference_view(all_views, new_view, region.target)
 
         log(
             f"  {region.name} ({region.target}): "
             f"{len(session_views)} session view(s), {len(all_views)} total — copying REF + NEW\n"
         )
+        _log_reference(log, ref_view, region.target)
         n, errs = export_region_pair(region, ref_view, new_view, dest_dir, log, diff_fits=False)
         copied += n
         errors.extend(errs)
@@ -428,3 +456,123 @@ def run_latest_regions_update(log=None, should_cancel=None) -> dict:
         "errors": errors,
     }
 
+
+
+def _stack_target_and_filter(stack_path):
+    """(target, filter) of a session stack: target from the library row (OBJECT header if the
+    file isn't in the library), filter from the FITS header. Either may be empty."""
+    row = get_db_manager().get_fits_file_by_path(stack_path)
+    target = (row.target if row else None) or ""
+    if not target:
+        try:
+            obj = fits.getheader(stack_path, ext=0).get("OBJECT")
+            target = normalize_object_name(str(obj)) if obj else ""
+        except Exception:
+            target = ""
+    return target, _stack_filter(stack_path)
+
+
+def _night_folder_date(target, date_obs):
+    """Start date of the observing night that contains date_obs (as for the watcher's
+    regions/<night> folders), from the target's light frames."""
+    raw = [
+        f for f in get_db_manager().get_files_by_target(target)
+        if f.date_obs and not paths.is_session_stack_fits_file(f)
+    ]
+    for session in group_files_by_session(raw):
+        if session[0].date_obs <= date_obs <= session[-1].date_obs:
+            return session[0].date_obs
+    return date_obs
+
+
+def regenerate_latest_comparisons(target, filter_name, log, should_cancel) -> dict:
+    """
+    For each region of target, rebuild REF / NEW / DIFF for its newest view in filter_name, in
+    PROCESSED_PATH/regions/<night of that view>/ (overwriting), with the current reference.
+    """
+    results = {"success": True, "regions": 0, "exported": 0, "errors": []}
+    db = get_db_manager()
+    regions = [r for r in db.get_all_regions() if r.target == target]
+    if not regions:
+        log(f"No regions of interest defined for {target}.\n")
+        return results
+    for region in regions:
+        if should_cancel():
+            results["cancelled"] = True
+            break
+        views = [
+            v for v in db.get_region_views(region.id) if v.png_path and os.path.isfile(v.png_path)
+        ]
+        views.sort(key=_view_sort_key)
+        in_filter = [v for v in views if _stack_filter(v.stack_fits_path) == filter_name]
+        if not in_filter:
+            log(f"Region: {region.name} — no {filter_name} views, skipped\n")
+            continue
+        new_view = in_filter[-1]
+        night = _night_folder_date(target, _view_sort_key(new_view))
+        dest_dir = Path(paths.work_dir("regions", f"{night:%Y-%m-%d}"))
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        log(f"Region: {region.name} → {dest_dir}\n")
+        log(f"    NEW: {os.path.basename(new_view.stack_fits_path)}\n")
+        ref_view = _reference_view(views, new_view, target, log)
+        copied, errs = export_region_pair(region, ref_view, new_view, dest_dir, log, overwrite=True)
+        results["regions"] += 1
+        results["exported"] += copied
+        results["errors"].extend(errs)
+    return results
+
+
+def set_reference_stack(stack_path, use: bool, log, should_cancel, *, regenerate=True) -> dict:
+    """
+    Use the session stack at stack_path as the REF of its target's region comparisons in its
+    filter (use=True), or go back to the oldest stack (use=False, only if stack_path is the
+    current reference). Then, with regenerate, rebuild the latest comparisons.
+    """
+    target, filter_name = _stack_target_and_filter(stack_path)
+    if not target or not filter_name:
+        return {"success": False, "error": f"No target or filter for {os.path.basename(stack_path)}."}
+    db = get_db_manager()
+    if use:
+        db.set_reference_stack(target, filter_name, norm_path(stack_path))
+        log(f"Reference for {target} ({filter_name}): {os.path.basename(stack_path)}\n\n")
+    else:
+        if _is_reference_stack(stack_path, target):
+            db.clear_reference_stack(target, filter_name)
+        log(f"Reference for {target} ({filter_name}): oldest stack\n\n")
+    result = {"success": True, "target": target, "filter": filter_name}
+    if regenerate:
+        result.update(regenerate_latest_comparisons(target, filter_name, log, should_cancel))
+    return result
+
+
+def is_reference_stack(stack_path) -> bool:
+    """True if the session stack at stack_path is the chosen reference of its target and filter."""
+    target, _ = _stack_target_and_filter(stack_path)
+    return bool(target) and _is_reference_stack(stack_path, target)
+
+
+def effective_reference_stacks(targets) -> dict:
+    """
+    {normalized stack path: "chosen" | "oldest"} for the reference stack of each target and
+    filter: the stack chosen with "Use as reference" if its file exists, otherwise the oldest
+    session stack in that filter (the default REF; a region it doesn't cover uses the oldest
+    stack that does).
+    """
+    db = get_db_manager()
+    result = {}
+    for target in targets:
+        if not target:
+            continue
+        by_filter = {}
+        for f in db.get_files_by_target(target):
+            if f.path and f.date_obs and paths.is_session_stack_fits_file(f) and os.path.isfile(f.path):
+                filter_name = _stack_filter(f.path)
+                if filter_name:
+                    by_filter.setdefault(filter_name, []).append(f)
+        for filter_name, stacks in by_filter.items():
+            pinned = db.get_reference_stack(target, filter_name)
+            if pinned and os.path.isfile(pinned):
+                result[norm_path(pinned)] = "chosen"
+            else:
+                result[norm_path(min(stacks, key=lambda f: f.date_obs).path)] = "oldest"
+    return result
