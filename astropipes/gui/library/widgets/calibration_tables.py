@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import QTableWidget, QTableWidgetItem
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor
 
-from astropipes.gui.common.console_window import ConsoleOutputWindow
+from astropipes.gui.common.console_window import shared_console
 from astropipes.gui.common.header_window import HeaderViewer
 from astropipes.gui.library.widgets.main_table import MainFitsTableWidget
 from astropipes.gui.library.widgets.context_menus import build_calibration_single_file_menu, build_empty_menu
@@ -97,14 +97,12 @@ class MasterDarksTableWidget(MainFitsTableWidget):
             def solve_image():
                 fits_path = getattr(cal, 'path', None)
                 if fits_path:
-                    # Create console output window
-                    self.console_window = ConsoleOutputWindow("Platesolving Console", self)
-                    self.console_window.show_and_raise()
-                    
-                    # Create and start the platesolving thread
                     from astropipes.gui.library.threads import PlatesolvingThread
                     self.platesolving_thread = PlatesolvingThread(fits_path)
-                    self.platesolving_thread.output.connect(self.console_window.append_text)
+                    job = shared_console().start_job(
+                        f"Platesolving {os.path.basename(fits_path)}", on_cancel=self.platesolving_thread.stop)
+                    self.platesolving_thread.output.connect(job.log)
+                    self.platesolving_thread.finished.connect(lambda _result: job.finish())
                     self.platesolving_thread.finished.connect(self._on_platesolving_finished)
                     
                     self.platesolving_thread.start()
@@ -290,14 +288,12 @@ class MasterBiasTableWidget(MainFitsTableWidget):
             def solve_image():
                 fits_path = getattr(cal, 'path', None)
                 if fits_path:
-                    # Create console output window
-                    self.console_window = ConsoleOutputWindow("Platesolving Console", self)
-                    self.console_window.show_and_raise()
-                    
-                    # Create and start the platesolving thread
                     from astropipes.gui.library.threads import PlatesolvingThread
                     self.platesolving_thread = PlatesolvingThread(fits_path)
-                    self.platesolving_thread.output.connect(self.console_window.append_text)
+                    job = shared_console().start_job(
+                        f"Platesolving {os.path.basename(fits_path)}", on_cancel=self.platesolving_thread.stop)
+                    self.platesolving_thread.output.connect(job.log)
+                    self.platesolving_thread.finished.connect(lambda _result: job.finish())
                     self.platesolving_thread.finished.connect(self._on_platesolving_finished)
                     
                     self.platesolving_thread.start()
@@ -461,14 +457,12 @@ class MasterFlatsTableWidget(MainFitsTableWidget):
             def solve_image():
                 fits_path = getattr(cal, 'path', None)
                 if fits_path:
-                    # Create console output window
-                    self.console_window = ConsoleOutputWindow("Platesolving Console", self)
-                    self.console_window.show_and_raise()
-                    
-                    # Create and start the platesolving thread
                     from astropipes.gui.library.threads import PlatesolvingThread
                     self.platesolving_thread = PlatesolvingThread(fits_path)
-                    self.platesolving_thread.output.connect(self.console_window.append_text)
+                    job = shared_console().start_job(
+                        f"Platesolving {os.path.basename(fits_path)}", on_cancel=self.platesolving_thread.stop)
+                    self.platesolving_thread.output.connect(job.log)
+                    self.platesolving_thread.finished.connect(lambda _result: job.finish())
                     self.platesolving_thread.finished.connect(self._on_platesolving_finished)
                     
                     self.platesolving_thread.start()

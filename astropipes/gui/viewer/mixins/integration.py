@@ -6,7 +6,6 @@ from PyQt6.QtWidgets import QMessageBox, QDialog
 from astropipes.gui.common.jobs import JobThread
 from astropipes.gui.viewer.orbit.windows import OrbitComputationDialog, OrbitDataWindow
 from astropipes.workflows.ephemerides import predict_positions_for_frames
-from astropipes.gui.common.console_window import ConsoleOutputWindow
 from astropipes.config import settings
 from astropipes.core.paths import work_dir
 
@@ -16,12 +15,11 @@ class MotionTrackingStackWorker(QObject):
     console_output = pyqtSignal(str)  # console output text
     finished = pyqtSignal(bool, str, list)  # success, message, output_files
     
-    def __init__(self, files, object_name, output_path, console_window=None, ephemerides_data=None):
+    def __init__(self, files, object_name, output_path, ephemerides_data=None):
         super().__init__()
         self.files = files
         self.object_name = object_name
         self.output_path = output_path
-        self.console_window = console_window
         self.ephemerides_data = ephemerides_data
     
     def run(self):
@@ -171,9 +169,7 @@ class IntegrationMixin:
                 QMessageBox.warning(self, "No Object", "Please enter an object designation.")
                 return
             
-            # Console output window for orbit computation
-            console_window = ConsoleOutputWindow(f"Orbit Computation: {object_name}", self)
-            console_window.show_and_raise()
+            job = self.console_window.start_job(f"Orbit computation: {object_name}")
             
             # Start worker thread
             loaded_files = list(self.loaded_files)
@@ -181,16 +177,17 @@ class IntegrationMixin:
                 lambda log, cancel: predict_positions_for_frames(object_name, loaded_files, log),
                 capture_stdout=True,
             )
-            self._orbit_thread.output.connect(console_window.append_text)
+            self._orbit_thread.output.connect(job.log)
             
             def on_finished(result):
                 if not result.get('success'):
                     msg = result.get('error', 'unknown error')
-                    console_window.append_text(f"\nError: {msg}\n")
+                    job.log(f"\nError: {msg}\n")
+                    job.finish()
                     QMessageBox.critical(self, "Orbit Computation Error", f"Error computing orbit data: {msg}")
                     return
                 predicted_positions = result['predicted_positions']
-                console_window.append_text("\nComputation finished.\n")
+                job.finish()
                 
                 # Show orbit data window
                 dlg = OrbitDataWindow(object_name, predicted_positions, result['pseudo_mpec'], self)
@@ -237,9 +234,7 @@ class IntegrationMixin:
         safe_object_name = self._ephemeris_object_name.replace(' ', '_').replace('/', '_').replace('\\', '_')
         output_file = os.path.join(output_dir, f"motion_tracked_{safe_object_name}_{timestamp}.fits")
         
-        # Create console window for output
-        console_window = ConsoleOutputWindow("Motion Tracking Integration", self)
-        console_window.show_and_raise()
+        job = self.console_window.start_job("Motion tracking integration", on_cancel=lambda: on_cancel())
         
         # Start stacking in background thread
         self._stack_thread = QThread()
@@ -247,18 +242,14 @@ class IntegrationMixin:
             self.loaded_files, 
             self._ephemeris_object_name, 
             output_file,
-            console_window,
             self._ephemeris_predicted_positions
         )
         self._stack_worker.moveToThread(self._stack_thread)
         self._stack_thread.started.connect(self._stack_worker.run)
         
-        def on_console_output(text):
-            console_window.append_text(text)
-        
         def on_finished(success, message, output_files):
             if success:
-                console_window.append_text(f"\n\033[1;32mMotion tracking integration completed successfully!\033[0m\n\n{message}\n")
+                job.log(f"\n\033[1;32mMotion tracking integration completed successfully!\033[0m\n\n{message}\n")
                 # Add the results to the loaded files in the viewer
                 self.loaded_files.extend(output_files)
                 # Load the files in the viewer
@@ -268,18 +259,17 @@ class IntegrationMixin:
                 self.update_navigation_buttons()
                 self.update_image_count_label()
             else:
-                console_window.append_text(f"\n\033[1;31mMotion tracking integration failed:\033[0m\n\n{message}\n")
+                job.log(f"\n\033[1;31mMotion tracking integration failed:\033[0m\n\n{message}\n")
+            job.finish()
             
             self._stack_thread.quit()
             self._stack_thread.wait()
         
         def on_cancel():
-            console_window.append_text("\n\033[1;31mCancelling motion tracking integration...\033[0m\n")
+            job.log("\n\033[1;31mCancelling motion tracking integration...\033[0m\n")
             self._stack_thread.quit()
             self._stack_thread.wait()
-            console_window.close()
         
-        self._stack_worker.console_output.connect(on_console_output)
+        self._stack_worker.console_output.connect(job.log)
         self._stack_worker.finished.connect(on_finished)
-        console_window.cancel_requested.connect(on_cancel)
         self._stack_thread.start() 

@@ -11,7 +11,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 from astropipes.gui.library.widgets.context_menus import build_single_file_menu, build_multi_file_menu, build_empty_menu, calibrate_and_compare_file, delete_files_with_confirmation
 from astropipes.gui.common.header_window import HeaderViewer
-from astropipes.gui.common.console_window import ConsoleOutputWindow
+from astropipes.gui.common.console_window import shared_console
 from astropipes.fits.header import get_fits_header_as_json
 from astropipes.gui.library.threads import PlatesolvingThread
 from astropipes.core.timefmt import to_display_time
@@ -343,17 +343,14 @@ class MainFitsTableWidget(QTableWidget):
             refresh()
             return
 
-        cw = ConsoleOutputWindow("Reference stack", self)
-        cw.clear_output()
-        cw.show_and_raise()
         self._reference_thread = JobThread(
             lambda log, should_cancel: set_reference_stack(fits_file.path, use, log, should_cancel)
         )
-        self._reference_thread.output.connect(cw.append_text)
+        job = shared_console().start_job("Reference stack", on_cancel=self._reference_thread.stop)
+        self._reference_thread.output.connect(job.log)
 
         def on_finished(res):
-            cw.append_text("\n— Finished —\n")
-            cw.close_button.setEnabled(True)
+            job.finish()
             if not res.get("success"):
                 QMessageBox.warning(self, "Reference stack", str(res.get("error")))
             elif res.get("errors"):
@@ -364,7 +361,6 @@ class MainFitsTableWidget(QTableWidget):
             refresh()
 
         self._reference_thread.finished.connect(on_finished)
-        cw.cancel_requested.connect(self._reference_thread.stop)
         self._reference_thread.start()
 
     def _show_context_menu(self, pos):
@@ -385,15 +381,12 @@ class MainFitsTableWidget(QTableWidget):
             def solve_image():
                 fits_file = selected_files[0]
                 fits_path = fits_file.path
-                # Create console output window
-                self.console_window = ConsoleOutputWindow("Platesolving Console", self)
-                self.console_window.show_and_raise()
-                # Create and start the platesolving thread
                 self.platesolving_thread = PlatesolvingThread(fits_path)
-                self.platesolving_thread.output.connect(self.console_window.append_text)
+                job = shared_console().start_job(
+                    f"Platesolving {os.path.basename(fits_path)}", on_cancel=self.platesolving_thread.stop)
+                self.platesolving_thread.output.connect(job.log)
+                self.platesolving_thread.finished.connect(lambda _result: job.finish())
                 self.platesolving_thread.finished.connect(self._on_platesolving_finished)
-                # Connect cancel button
-                self.console_window.cancel_requested.connect(self.platesolving_thread.stop)
                 self.platesolving_thread.start()
             
             def calibrate_and_compare():

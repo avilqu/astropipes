@@ -118,6 +118,10 @@ The command-line equivalents are `astropipes --scan`, `--scan-calibration` and `
 - **A date:** Load all files in FITS Viewer.
 - **A region:** Rename region… (moves its PNG views too), Delete region….
 
+### Console
+
+Scans, plate solving, calibration, stacking and the other long jobs write their output to one console window. It opens by itself when a job starts. Closing it only hides it, and **View → Console** shows or hides it again. Each job is marked with a timestamped header and a "finished" line. **Cancel** stops every running job that can be stopped, **Clear** empties the log, and **Hide** closes the window.
+
 ### Actions menu
 
 - **Generate session stacks:** for every target flagged for follow-up, stacks each observing night in each flagged filter into `STACKS_PATH/<Target>/stack_<Target>_<Filter>_<YYYYMMDD>.fits`.
@@ -136,7 +140,7 @@ Open it with `astropipes-viewer [files...]`, the **Astropipes Viewer** launcher 
 
 ### Toolbar
 
-- **Files:** previous/next file and a slideshow ("blink") button. Also open, close and delete the current file, the loaded-files list, and the FITS header.
+- **Files:** previous/next file and a slideshow ("blink") button. Also open, close and delete the current file, the loaded-files list, the console (terminal icon, shows or hides it), and the FITS header.
 - **Monitor mode:** watches `DATA_PATH` and adds new FITS files as they arrive.
 - **Zoom:** zoom 1:1, zoom to fit, and zoom to a rectangle you draw.
 - **Display:** linear or logarithmic stretch, a brightness slider, and sigma clipping of the display range.
@@ -148,6 +152,8 @@ Open it with `astropipes-viewer [files...]`, the **Astropipes Viewer** launcher 
 - **Integration:** **Stack on ephemeris** (motion-tracked stack).
 - **Regions of interest:** define a new region by drawing a rectangle, or show the regions in the field.
 - **Overlay toolbar:** shows or hides each overlay (ephemeris markers, solar system objects, sources, SIMBAD objects, Gaia stars, matched Gaia stars, regions).
+
+Like the Library, the viewer has a single console for all its jobs (plate solving, calibration, alignment, source detection, orbit computation, stacking, substacks). It opens when a job starts, and closing it only hides it. See [Console](#console).
 
 Hovering over the image shows the RA/Dec (on plate-solved images) and the pixel value. Keyboard: `+`/`=` zoom in, `-` zoom out, `0` resets the zoom, `O` opens a file.
 

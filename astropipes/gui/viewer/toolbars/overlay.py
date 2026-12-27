@@ -162,7 +162,7 @@ class OverlayToolbarController:
         self.roi_field_toggle_action.triggered.connect(self._toggle_roi_field_overlay)
         self.toolbar.addAction(self.roi_field_toggle_action)
         self.toolbar.widgetForAction(self.roi_field_toggle_action).setFixedSize(32, 32)
-    
+
     def _toggle_ephemeris_overlay(self):
         """Toggle ephemeris overlay visibility."""
         self._ephemeris_visible = not self._ephemeris_visible

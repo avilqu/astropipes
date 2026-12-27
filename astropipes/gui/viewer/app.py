@@ -20,6 +20,7 @@ from astropipes.gui.viewer.mixins.monitor import MonitorMixin
 from astropipes.gui.viewer.mixins.region_of_interest import RegionOfInterestMixin
 from astropipes.core.log import configure_logging
 from astropipes.gui.common.app import create_application
+from astropipes.gui.common.console_window import install_shared_console
 from astropipes.astrometry.catalogs import AstrometryCatalog
 
 import sys
@@ -42,7 +43,7 @@ class FITSViewer(
     def __init__(self, fits_path=None):
         super().__init__()
         self.setWindowTitle("Astropipes FITS Viewer")
-        self.setGeometry(100, 100, 1010, 810)
+        self.setGeometry(100, 100, 1043, 860)
         
         # Set global stylesheet for better disabled state visibility
         self.setStyleSheet("""
@@ -72,6 +73,10 @@ class FITSViewer(
         
         # Initialize overlay toolbar controller
         self.overlay_toolbar_controller = OverlayToolbarController(self)
+
+        # The viewer's console: every job writes here (hidden until a job starts)
+        self.console_window = install_shared_console(self)
+        self.toolbar_controller.add_console_toggle(self.console_window)
         
         # Initialize histogram controller (needs access to toolbar)
         self.histogram_controller = HistogramController(self)

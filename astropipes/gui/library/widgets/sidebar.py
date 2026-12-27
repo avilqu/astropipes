@@ -23,7 +23,7 @@ from astropipes.gui.library.dialogs.mpc_log import MPCLogDialog
 from datetime import datetime
 from astropipes.gui.common.jobs import JobThread
 from astropipes.workflows.stacking import generate_filter_masters, generate_session_stacks
-from astropipes.gui.common.console_window import ConsoleOutputWindow
+from astropipes.gui.common.console_window import shared_console
 from astropipes.config import settings
 from astropipes.core.paths import is_session_stack_fits_file
 from astropipes.gui.library.dialogs.follow_up_filter import FollowUpFilterDialog
@@ -387,10 +387,6 @@ class LeftPanel(QWidget):
                         QMessageBox.warning(self, "No Files", f"No files found for target '{target_name}'.")
                         return
                     
-                    # Show console window
-                    console_window = ConsoleOutputWindow(f"Generating Masters: {target_name}", self)
-                    console_window.show_and_raise()
-                    
                     # Ensure threads are kept alive
                     if not hasattr(self, '_masters_generation_threads'):
                         self._masters_generation_threads = []
@@ -401,9 +397,7 @@ class LeftPanel(QWidget):
                         capture_stdout=True,
                     )
                     self._masters_generation_threads.append(thread)
-                    
-                    def on_output(text):
-                        console_window.append_text(text)
+                    job = shared_console().start_job(f"Generating masters: {target_name}", on_cancel=thread.stop)
                     
                     def on_finished(result):
                         # Remove thread from list
@@ -411,14 +405,16 @@ class LeftPanel(QWidget):
                             self._masters_generation_threads.remove(thread)
                         
                         if result.get('error'):
-                            console_window.append_text(f"\n{result['error']}\n")
+                            job.log(f"\n{result['error']}\n")
+                            job.finish()
                             return
                         
                         if result.get('success'):
-                            console_window.append_text(f"\n✓ Masters generation completed successfully!\n")
-                            console_window.append_text(f"Processed {result.get('total_filters', 0)} filter(s)\n")
-                            console_window.append_text(f"Successful: {result.get('successful_filters', 0)}\n")
-                            console_window.append_text(f"Failed: {result.get('failed_filters', 0)}\n")
+                            job.log(f"\n✓ Masters generation completed successfully!\n")
+                            job.log(f"Processed {result.get('total_filters', 0)} filter(s)\n")
+                            job.log(f"Successful: {result.get('successful_filters', 0)}\n")
+                            job.log(f"Failed: {result.get('failed_filters', 0)}\n")
+                            job.finish()
                             
                             # Show summary dialog
                             summary = f"Masters generation completed for target '{target_name}'.\n\n"
@@ -436,16 +432,16 @@ class LeftPanel(QWidget):
                             
                             QMessageBox.information(self, "Masters Generation Complete", summary)
                         else:
-                            console_window.append_text(f"\n✗ Masters generation failed\n")
+                            job.log(f"\n✗ Masters generation failed\n")
+                            job.finish()
                     
                     # Connect signals
-                    thread.output.connect(on_output)
+                    thread.output.connect(job.log)
                     thread.finished.connect(on_finished)
-                    console_window.cancel_requested.connect(thread.stop)
                     
                     # Start generation
-                    console_window.append_text(f"Starting masters generation for target: {target_name}\n")
-                    console_window.append_text(f"Total files: {len(files)}\n\n")
+                    job.log(f"Starting masters generation for target: {target_name}\n")
+                    job.log(f"Total files: {len(files)}\n\n")
                     thread.start()
                     
                 except Exception as e:
@@ -635,10 +631,6 @@ class LeftPanel(QWidget):
                         QMessageBox.warning(self, "No Files", f"No files found for target '{target_name}' with filter '{selected_filter}'.")
                         return
                     
-                    # Show console window
-                    console_window = ConsoleOutputWindow(f"Generating Daily Stacks: {target_name} ({selected_filter})", self)
-                    console_window.show_and_raise()
-                    
                     # Ensure threads are kept alive
                     if not hasattr(self, '_daily_stacks_threads'):
                         self._daily_stacks_threads = []
@@ -649,9 +641,8 @@ class LeftPanel(QWidget):
                             target_name, filtered_files, selected_filter, log, cancel)
                     )
                     self._daily_stacks_threads.append(thread)
-                    
-                    def on_output(text):
-                        console_window.append_text(text)
+                    job = shared_console().start_job(
+                        f"Generating daily stacks: {target_name} ({selected_filter})", on_cancel=thread.stop)
                     
                     def on_finished(result):
                         # Remove thread from list
@@ -668,34 +659,34 @@ class LeftPanel(QWidget):
                                     "Daily stacks generation requires multiple sessions (images taken on different nights)."
                                 )
                             else:
-                                console_window.append_text(f"\n{result['error']}\n")
+                                job.log(f"\n{result['error']}\n")
                             return
                         
                         if result.get('success'):
-                            console_window.append_text(f"\n✓ Daily stacks generation completed successfully!\n")
-                            console_window.append_text(f"Sessions processed: {result.get('sessions_processed', 0)}\n")
-                            console_window.append_text(f"Stacks generated: {result.get('stacks_generated', 0)}\n")
+                            job.log(f"\n✓ Daily stacks generation completed successfully!\n")
+                            job.log(f"Sessions processed: {result.get('sessions_processed', 0)}\n")
+                            job.log(f"Stacks generated: {result.get('stacks_generated', 0)}\n")
                             
                             # Load all stacks in FITS Viewer
                             stack_paths = result.get('stack_paths', [])
                             if stack_paths:
-                                console_window.append_text(f"\nLoading {len(stack_paths)} stack(s) in FITS Viewer...\n")
+                                job.log(f"\nLoading {len(stack_paths)} stack(s) in FITS Viewer...\n")
                                 try:
                                     launch_viewer(stack_paths)
-                                    console_window.append_text(f"✓ Stacks loaded in FITS Viewer\n")
+                                    job.log(f"✓ Stacks loaded in FITS Viewer\n")
                                 except Exception as e:
-                                    console_window.append_text(f"✗ Error loading stacks in viewer: {e}\n")
+                                    job.log(f"✗ Error loading stacks in viewer: {e}\n")
                         else:
-                            console_window.append_text(f"\n✗ Daily stacks generation failed\n")
+                            job.log(f"\n✗ Daily stacks generation failed\n")
                     
                     # Connect signals
-                    thread.output.connect(on_output)
+                    thread.output.connect(job.log)
                     thread.finished.connect(on_finished)
-                    console_window.cancel_requested.connect(thread.stop)
+                    thread.finished.connect(lambda _result: job.finish())  # after on_finished
                     
                     # Start generation
-                    console_window.append_text(f"Starting daily stacks generation for target: {target_name}\n")
-                    console_window.append_text(f"Total files: {len(files)}\n\n")
+                    job.log(f"Starting daily stacks generation for target: {target_name}\n")
+                    job.log(f"Total files: {len(files)}\n\n")
                     thread.start()
                     
                 except Exception as e:

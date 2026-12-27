@@ -7,7 +7,6 @@ from astropipes.astrometry.sources import detect_sources_in_image
 from astropipes.db import get_db_manager
 from astropipes.workflows.library import record_source_analysis
 from astropipes.gui.common.results.sources import SourcesResultWindow
-from astropipes.gui.common.console_window import ConsoleOutputWindow
 from astropipes.gui.common.dialogs.source_detection import SourceDetectionDialog
 from astropipes.gui.common.results.gaia_detection import GaiaDetectionResultWindow
 from astropipes.gui.viewer.mixins.catalogs import GaiaSearchDialog
@@ -199,12 +198,8 @@ class SourceDetectionMixin:
         # Debug: log the parameters being passed to the thread
         logger.debug(f"Parameters from dialog: {params}")
         
-        # Create console window for real-time output
-        self.console_window = ConsoleOutputWindow("Source Detection Progress", self)
-        self.console_window.show_and_raise()
-        
-        # Connect console window signals
-        self.console_window.cancel_requested.connect(self.cancel_source_detection)
+        # Output goes to the viewer's console
+        job = self.console_window.start_job("Source detection", on_cancel=self.cancel_source_detection)
         
         # Create detection thread with user-selected parameters
         timeout = 600 if max_dim > 2000 else 300  # 10 minutes for very large images, 5 for others
@@ -220,6 +215,8 @@ class SourceDetectionMixin:
         self.detection_thread.output_received.connect(self.console_window.append_text)
         self.detection_thread.detection_complete.connect(self.on_detection_complete)
         self.detection_thread.error_occurred.connect(self.on_detection_error)
+        # Queued after the result signals, so the job ends once its results are logged
+        self.detection_thread.finished.connect(job.finish)
         
         # Start detection
         self.console_window.append_text("Starting source detection...\n")
@@ -501,11 +498,7 @@ class SourceDetectionMixin:
             return
         
         # Now detect sources in the image using the same default parameters as regular source detection
-        self.console_window = ConsoleOutputWindow("Gaia Star Detection Progress", self)
-        self.console_window.show_and_raise()
-        
-        # Connect console window signals
-        self.console_window.cancel_requested.connect(self.cancel_source_detection)
+        job = self.console_window.start_job("Gaia star detection", on_cancel=self.cancel_source_detection)
         
         # Use the same default parameters calculation as regular source detection
         img_height, img_width = self.image_data.shape
@@ -571,6 +564,8 @@ class SourceDetectionMixin:
             lambda result: self.on_gaia_detection_complete(result, gaia_objects, pixel_coords_dict)
         )
         self.detection_thread.error_occurred.connect(self.on_detection_error)
+        # Queued after the result signals, so the job ends once its results are logged
+        self.detection_thread.finished.connect(job.finish)
         
         # Start detection
         self.console_window.append_text("Starting source detection for Gaia cross-matching...\n")

@@ -24,7 +24,7 @@ from astropipes.gui.library.dialogs.settings import SettingsDialog
 from astropipes.db import get_db_manager
 from astropipes.db.models import CalibrationMaster
 from astropipes.gui.library.widgets.menu_bar import create_menu_bar
-from astropipes.gui.common.console_window import ConsoleOutputWindow
+from astropipes.gui.common.console_window import install_shared_console
 from astropipes.core.log import configure_logging
 from astropipes.gui.common.app import create_application
 from astropipes.gui.common.jobs import JobThread
@@ -46,7 +46,7 @@ class AstroLibraryGUI(QMainWindow):
         self.fits_files = []
         self.last_menu_category = None
         self.last_menu_value = None
-        self.console_window = None  # For scan output
+        self.console_window = install_shared_console(self)  # every job writes here
         self._suppress_db_file_watcher = False
         self.init_ui()
         self.connect_signals()
@@ -70,6 +70,7 @@ class AstroLibraryGUI(QMainWindow):
             self.cleanup_temp_directories,
             self.generate_session_stacks,
             self.regions_update,
+            console=self.console_window,
         )
         
         # Create central widget
@@ -434,20 +435,13 @@ class AstroLibraryGUI(QMainWindow):
     
     def scan_for_files(self):
         """Scan for new FITS files."""
-        # Show console window for scan output
-        if self.console_window is not None:
-            self.console_window.close()
-        self.console_window = ConsoleOutputWindow(title="Database Scan Output", parent=self)
-        self.console_window.clear_output()
-        self.console_window.show_and_raise()
-        # Optionally, connect cancel button to stop scan (not implemented yet)
-        # self.console_window.cancel_requested.connect(self.cancel_scan)
+        self._scan_job = self.console_window.start_job("Database scan")
         # Start scan in thread
         self.status_label.setText("Scanning for new files...")
         # Hide progress bar
         self.progress_bar.setVisible(False)
         self.scanner_thread = DatabaseScannerThread()
-        self.scanner_thread.output_received.connect(self.console_window.append_text)
+        self.scanner_thread.output_received.connect(self._scan_job.log)
         self.scanner_thread.scan_completed.connect(self.on_scan_completed)
         self.scanner_thread.error_occurred.connect(self.on_scan_error)
         self.scanner_thread.start()
@@ -455,9 +449,8 @@ class AstroLibraryGUI(QMainWindow):
     def on_scan_completed(self, results):
         """Handle scan completion."""
         self.status_label.setText("Scan completed")
-        if self.console_window:
-            self.console_window.append_text("\nScan completed successfully!\n")
-            self.console_window.close_button.setEnabled(True)
+        self._scan_job.log("\nScan completed successfully!\n")
+        self._scan_job.finish()
         # Compose a single summary message
         msg = (
             "Scan completed successfully!\n\n"
@@ -481,9 +474,8 @@ class AstroLibraryGUI(QMainWindow):
     def on_scan_error(self, error_message):
         """Handle scan errors."""
         self.status_label.setText("Scan failed")
-        if self.console_window:
-            self.console_window.append_text(f"\nScan failed: {error_message}\n")
-            self.console_window.close_button.setEnabled(True)
+        self._scan_job.log(f"\nScan failed: {error_message}\n")
+        self._scan_job.finish()
         QMessageBox.critical(self, "Scan Error", f"Error during scan: {error_message}")
 
     def open_settings_dialog(self):
@@ -548,15 +540,12 @@ class AstroLibraryGUI(QMainWindow):
         if getattr(self, "_session_stacks_thread", None) and self._session_stacks_thread.isRunning():
             QMessageBox.warning(self, "Busy", "Session stack generation is already running.")
             return
-        cw = ConsoleOutputWindow("Generate session stacks", self)
-        cw.clear_output()
-        cw.show_and_raise()
         self._session_stacks_thread = JobThread(generate_follow_up_session_stacks)
-        self._session_stacks_thread.output.connect(cw.append_text)
+        job = self.console_window.start_job("Generate session stacks", on_cancel=self._session_stacks_thread.stop)
+        self._session_stacks_thread.output.connect(job.log)
 
         def on_finished(res):
-            cw.append_text("\n— Finished —\n")
-            cw.close_button.setEnabled(True)
+            job.finish()
             # Defer reload so the worker thread releases SQLite before another thread queries.
             def _reload_after_batch():
                 try:
@@ -579,7 +568,6 @@ class AstroLibraryGUI(QMainWindow):
                 )
 
         self._session_stacks_thread.finished.connect(on_finished)
-        cw.cancel_requested.connect(self._session_stacks_thread.stop)
         self._session_stacks_thread.start()
 
     def regions_update(self, recent_only: bool):
@@ -590,16 +578,13 @@ class AstroLibraryGUI(QMainWindow):
         if getattr(self, "_regions_update_thread", None) and self._regions_update_thread.isRunning():
             QMessageBox.warning(self, "Busy", "A region views update is already running.")
             return
-        cw = ConsoleOutputWindow(title, self)
-        cw.clear_output()
-        cw.show_and_raise()
-        job = run_latest_regions_update if recent_only else run_all_regions_update
-        self._regions_update_thread = JobThread(job)
-        self._regions_update_thread.output.connect(cw.append_text)
+        update = run_latest_regions_update if recent_only else run_all_regions_update
+        self._regions_update_thread = JobThread(update)
+        job = self.console_window.start_job(title, on_cancel=self._regions_update_thread.stop)
+        self._regions_update_thread.output.connect(job.log)
 
         def on_finished(res):
-            cw.append_text("\n— Finished —\n")
-            cw.close_button.setEnabled(True)
+            job.finish()
             if not recent_only:
                 self._refresh_region_views_display()
             if res.get("error"):
@@ -619,7 +604,6 @@ class AstroLibraryGUI(QMainWindow):
                 )
 
         self._regions_update_thread.finished.connect(on_finished)
-        cw.cancel_requested.connect(self._regions_update_thread.stop)
         self._regions_update_thread.start()
 
     def _refresh_region_views_display(self):

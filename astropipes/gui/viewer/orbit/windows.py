@@ -10,6 +10,7 @@ from astropy.coordinates import Angle
 import astropy.units as u
 import json
 from astropipes.astrometry.lspc import fit_plate_constants, plate_constants_to_sky
+from astropipes.gui.common.console_window import shared_console
 from astropipes.gui.common.jobs import JobThread
 from astropipes.workflows import substacks
 from astropipes.config import settings
@@ -301,10 +302,7 @@ class OrbitDataWindow(QMainWindow):
             print(f"Warning: Could not calculate substack-specific positions: {e}")
             object_positions = [self.cursor_coords] * 3
         
-        # Create console window for output
-        from astropipes.gui.common.console_window import ConsoleOutputWindow
-        console_window = ConsoleOutputWindow("Substack Generation", self)
-        console_window.show_and_raise()
+        job = shared_console().start_job("Substack generation", on_cancel=lambda: on_cancel())
         
         # Start substack generation in background thread
         predicted_positions = self.predicted_positions
@@ -317,7 +315,7 @@ class OrbitDataWindow(QMainWindow):
         def on_finished(result):
             message = result.get('message') or result.get('error', '')
             if result.get('success'):
-                console_window.append_text(f"\n\033[1;32mSubstack generation completed successfully!\033[0m\n\n{message}\n")
+                job.log(f"\n\033[1;32mSubstack generation completed successfully!\033[0m\n\n{message}\n")
                 # Load the generated substacks into the viewer
                 for file_path in result['output_files']:
                     self.parent_viewer.open_and_add_file(file_path)
@@ -330,15 +328,15 @@ class OrbitDataWindow(QMainWindow):
                 if hasattr(self, 'measure_button'):
                     self.measure_button.setEnabled(True)
             else:
-                console_window.append_text(f"\n\033[1;31mSubstack generation failed:\033[0m\n\n{message}\n")
+                job.log(f"\n\033[1;31mSubstack generation failed:\033[0m\n\n{message}\n")
+            job.finish()
         
         def on_cancel():
-            console_window.append_text("\n\033[1;31mCancelling substack generation...\033[0m\n")
+            job.log("\n\033[1;31mCancelling substack generation...\033[0m\n")
             self._substack_thread.stop()
         
-        self._substack_thread.output.connect(console_window.append_text)
+        self._substack_thread.output.connect(job.log)
         self._substack_thread.finished.connect(on_finished)
-        console_window.cancel_requested.connect(on_cancel)
         self._substack_thread.start()
     
     def _compute_lspc(self, positions):

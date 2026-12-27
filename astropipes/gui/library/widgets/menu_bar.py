@@ -10,8 +10,10 @@ def create_menu_bar(
     on_cleanup=None,
     on_generate_session_stacks=None,
     on_regions_update=None,
+    console=None,
 ):
-    """Create the menu bar with File, Database, and Actions menus, and connect actions to callbacks."""
+    """Create the menu bar with File, Database, Actions and View menus, and connect actions to callbacks.
+    console: the shared ConsoleOutputWindow, shown/hidden from View → Console."""
     menubar = parent.menuBar() if hasattr(parent, 'menuBar') else QMenuBar(parent)
 
     # Create File menu
@@ -59,5 +61,16 @@ def create_menu_bar(
         recent_targets = QAction("Recent targets", parent)
         recent_targets.triggered.connect(lambda: on_regions_update(True))
         regions_menu.addAction(recent_targets)
+
+    if console is not None:
+        view_menu = menubar.addMenu("View")
+        console_action = QAction("Console", parent)
+        console_action.setCheckable(True)
+        console_action.setChecked(console.isVisible())
+        console_action.triggered.connect(
+            lambda checked: console.show_and_raise() if checked else console.hide()
+        )
+        console.visibility_changed.connect(console_action.setChecked)
+        view_menu.addAction(console_action)
 
     return menubar 

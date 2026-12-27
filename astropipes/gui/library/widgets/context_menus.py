@@ -1,7 +1,8 @@
+import os
 from PyQt6.QtWidgets import QMenu, QMessageBox
 from PyQt6.QtGui import QAction
 from colorama import Fore, Style
-from astropipes.gui.common.console_window import ConsoleOutputWindow
+from astropipes.gui.common.console_window import shared_console
 from astropipes.gui.library.threads import PlatesolvingThread
 from astropipes.gui.library.threads import CalibrationThread
 from astropipes.workflows.library import delete_library_file
@@ -215,50 +216,48 @@ def build_sidebar_date_menu(parent=None, date_name=None, load_in_viewer_callback
 
 def platesolve_multiple_files(parent, files, on_all_finished=None):
     """
-    Platesolve a list of FITS files sequentially, showing output in a console window.
+    Platesolve a list of FITS files sequentially, showing output in the shared console.
     parent: the parent widget (for dialog parenting)
     files: list of file objects (must have .path)
     on_all_finished: optional callback to call when all files are done
     """
-    console_window = ConsoleOutputWindow("Platesolving All Files", parent)
-    console_window.show_and_raise()
     queue = list(files)
     results = []
     cancelled = {"flag": False}
+    job = shared_console().start_job("Platesolving all files", on_cancel=lambda: cancelled.update(flag=True))
     # Ensure threads are kept alive
     if not hasattr(parent, '_platesolving_threads'):
         parent._platesolving_threads = []
 
     def next_in_queue():
         if cancelled["flag"]:
-            console_window.append_text("\nPlatesolving cancelled by user.\n")
+            job.log("\nPlatesolving cancelled by user.\n")
+            job.finish()
             if on_all_finished:
                 on_all_finished(results)
             return
         if not queue:
-            console_window.append_text("\nAll files platesolved.\n")
+            job.log("\nAll files platesolved.\n")
+            job.finish()
             if on_all_finished:
                 on_all_finished(results)
             return
         fits_file = queue.pop(0)
         fits_path = fits_file.path
-        console_window.append_text(f"\nPlatesolving: {fits_path}\n")
+        job.log(f"\nPlatesolving: {fits_path}\n")
         thread = PlatesolvingThread(fits_path)
         parent._platesolving_threads.append(thread)
-        thread.output.connect(console_window.append_text)
+        thread.output.connect(job.log)
         thread.finished.connect(lambda result: on_finished(result))
         def on_finished(result):
             results.append(result)
             msg = parent._format_platesolving_result(result) if hasattr(parent, '_format_platesolving_result') else str(result)
-            console_window.append_text(f"\n{msg}\n")
+            job.log(f"\n{msg}\n")
             # Remove thread from list
             if thread in parent._platesolving_threads:
                 parent._platesolving_threads.remove(thread)
             next_in_queue()
         thread.start()
-    
-    # Connect cancel button
-    console_window.cancel_requested.connect(lambda: setattr(cancelled, 'flag', True))
     
     # Start the process
     next_in_queue()
@@ -271,9 +270,6 @@ def calibrate_and_compare_file(parent, fits_file, show_image_callback=None, show
     show_image_callback: callback to show single image in viewer
     show_both_callback: callback to show both images in same viewer instance
     """
-    console_window = ConsoleOutputWindow("Calibrating File", parent)
-    console_window.show_and_raise()
-    
     # Ensure threads are kept alive
     if not hasattr(parent, '_calibration_threads'):
         parent._calibration_threads = []
@@ -281,9 +277,7 @@ def calibrate_and_compare_file(parent, fits_file, show_image_callback=None, show
     # Create calibration thread
     thread = CalibrationThread(fits_file.path)
     parent._calibration_threads.append(thread)
-    
-    def on_output(text):
-        console_window.append_text(text)
+    job = shared_console().start_job(f"Calibrating {os.path.basename(fits_file.path)}", on_cancel=thread.stop)
     
     def on_finished(result):
         # Remove thread from list
@@ -291,43 +285,43 @@ def calibrate_and_compare_file(parent, fits_file, show_image_callback=None, show
             parent._calibration_threads.remove(thread)
         
         if 'error' in result:
-            console_window.append_text(f"\n{Fore.RED}Calibration failed: {result['error']}{Style.RESET_ALL}\n")
+            job.log(f"\n{Fore.RED}Calibration failed: {result['error']}{Style.RESET_ALL}\n")
             return
         
         if result.get('success'):
-            console_window.append_text(f"\n{Fore.GREEN}Calibration completed successfully!{Style.RESET_ALL}\n")
-            console_window.append_text(f"Original: {result['original_path']}\n")
-            console_window.append_text(f"Calibrated: {result['calibrated_path']}\n")
+            job.log(f"\n{Fore.GREEN}Calibration completed successfully!{Style.RESET_ALL}\n")
+            job.log(f"Original: {result['original_path']}\n")
+            job.log(f"Calibrated: {result['calibrated_path']}\n")
             
             # Open both files in viewer if callback provided
             if show_both_callback:
-                console_window.append_text(f"\nOpening both files in FITS viewer...\n")
+                job.log(f"\nOpening both files in FITS viewer...\n")
                 try:
                     # Open both files in the same viewer instance
                     show_both_callback(result['original_path'], result['calibrated_path'])
-                    console_window.append_text(f"{Fore.GREEN}Both files opened in same viewer instance!{Style.RESET_ALL}\n")
+                    job.log(f"{Fore.GREEN}Both files opened in same viewer instance!{Style.RESET_ALL}\n")
                 except Exception as e:
-                    console_window.append_text(f"{Fore.RED}Error opening files in viewer: {e}{Style.RESET_ALL}\n")
+                    job.log(f"{Fore.RED}Error opening files in viewer: {e}{Style.RESET_ALL}\n")
             elif show_image_callback:
-                console_window.append_text(f"\nOpening both files in separate FITS viewer instances...\n")
+                job.log(f"\nOpening both files in separate FITS viewer instances...\n")
                 try:
                     # Open original file
                     show_image_callback(result['original_path'])
                     # Open calibrated file
                     show_image_callback(result['calibrated_path'])
-                    console_window.append_text(f"{Fore.GREEN}Both files opened in separate viewers!{Style.RESET_ALL}\n")
+                    job.log(f"{Fore.GREEN}Both files opened in separate viewers!{Style.RESET_ALL}\n")
                 except Exception as e:
-                    console_window.append_text(f"{Fore.RED}Error opening files in viewer: {e}{Style.RESET_ALL}\n")
+                    job.log(f"{Fore.RED}Error opening files in viewer: {e}{Style.RESET_ALL}\n")
         else:
-            console_window.append_text(f"\n{Fore.RED}Calibration failed{Style.RESET_ALL}\n")
+            job.log(f"\n{Fore.RED}Calibration failed{Style.RESET_ALL}\n")
     
     # Connect signals
-    thread.output.connect(on_output)
+    thread.output.connect(job.log)
     thread.finished.connect(on_finished)
-    console_window.cancel_requested.connect(thread.stop)
+    thread.finished.connect(lambda _result: job.finish())  # after on_finished
     
     # Start calibration
-    console_window.append_text(f"Starting calibration for: {fits_file.path}\n")
+    job.log(f"Starting calibration for: {fits_file.path}\n")
     thread.start() 
 
 def delete_files_with_confirmation(parent, fits_files, on_deletion_complete=None):

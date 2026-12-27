@@ -17,7 +17,7 @@ from astropipes.gui.common.header_window import HeaderViewer
 from astropipes.fits.header import get_fits_header_as_json
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import QMessageBox
-from astropipes.gui.common.console_window import ConsoleOutputWindow
+from astropipes.gui.common.console_window import shared_console
 from astropipes.gui.library.threads import PlatesolvingThread
 from astropipes.core.paths import is_session_stack_fits_file
 from astropipes.core.timefmt import to_display_time
@@ -1018,16 +1018,12 @@ class FitsTableWidget(QTableWidget):
                 fits_file = selected_files[0]
                 fits_path = fits_file.path
                 
-                # Create console output window
-                self.console_window = ConsoleOutputWindow("Platesolving Console", self)
-                self.console_window.show_and_raise()
-                
-                # Create and start the platesolving thread
                 self.platesolving_thread = PlatesolvingThread(fits_path)
-                self.platesolving_thread.output.connect(self.console_window.append_text)
+                job = shared_console().start_job(
+                    f"Platesolving {os.path.basename(fits_path)}", on_cancel=self.platesolving_thread.stop)
+                self.platesolving_thread.output.connect(job.log)
+                self.platesolving_thread.finished.connect(lambda _result: job.finish())
                 self.platesolving_thread.finished.connect(self._on_platesolving_finished)
-                # Connect cancel button
-                self.console_window.cancel_requested.connect(self.platesolving_thread.stop)
                 
                 self.platesolving_thread.start()
             

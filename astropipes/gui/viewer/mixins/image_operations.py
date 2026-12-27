@@ -257,9 +257,7 @@ class ImageOperationsMixin:
             QMessageBox.warning(self, "Alignment Method Unavailable", notice)
         
         # Create console window for alignment output
-        from astropipes.gui.common.console_window import ConsoleOutputWindow
-        console_window = ConsoleOutputWindow("Image Alignment", self)
-        console_window.show_and_raise()
+        job = self.console_window.start_job("Image alignment")
         
         def align_job(log, should_cancel):
             log("=" * 60 + "\nSTARTING IMAGE ALIGNMENT\n" + "=" * 60 + "\n")
@@ -272,18 +270,19 @@ class ImageOperationsMixin:
                     'headers': updated_headers}
         
         self._align_thread = JobThread(align_job)
-        self._align_thread.output.connect(console_window.append_text)
+        self._align_thread.output.connect(job.log)
         
         def on_finished(result):
             if not result.get('success'):
                 msg = result.get('error', 'unknown error')
-                console_window.append_text(f"\nERROR: {msg}\n")
+                job.log(f"\nERROR: {msg}\n")
+                job.finish()
                 QMessageBox.critical(self, "Alignment Error", f"Error during alignment: {msg}")
                 return
             aligned_datas = result['aligned_datas']
             new_nx, new_ny = result['new_nx'], result['new_ny']
             headers = result['headers']
-            console_window.append_text("\nSaving aligned images...\n")
+            job.log("\nSaving aligned images...\n")
             
             # Create temporary directory for aligned files
             import tempfile
@@ -303,7 +302,7 @@ class ImageOperationsMixin:
             
             try:
                 for i, path in enumerate(self.loaded_files):
-                    console_window.append_text(f"Saving aligned image {i+1}/{len(self.loaded_files)}: {os.path.basename(path)}\n")
+                    job.log(f"Saving aligned image {i+1}/{len(self.loaded_files)}: {os.path.basename(path)}\n")
                     
                     # Use the updated header for this specific image
                     new_header = headers[i].copy()
@@ -343,7 +342,7 @@ class ImageOperationsMixin:
                     if settings.ALIGNMENT_SAVE_PROGRESSIVE and (i + 1) % 5 == 0:
                         import gc
                         gc.collect()
-                        console_window.append_text("  Memory cleanup performed\n")
+                        job.log("  Memory cleanup performed\n")
                 
                 # Update loaded_files list to point to the new aligned files
                 self.loaded_files = new_file_paths
@@ -354,20 +353,21 @@ class ImageOperationsMixin:
                 self.update_image_count_label()
                 self.update_align_button_visibility()
                 
-                console_window.append_text("\n" + "=" * 60 + "\n")
-                console_window.append_text("ALIGNMENT AND SAVING COMPLETED SUCCESSFULLY\n")
-                console_window.append_text("=" * 60 + "\n")
-                console_window.append_text(f"Aligned {len(new_file_paths)} images\n")
-                console_window.append_text(f"Files saved to: {temp_dir}\n")
+                job.log("\n" + "=" * 60 + "\n")
+                job.log("ALIGNMENT AND SAVING COMPLETED SUCCESSFULLY\n")
+                job.log("=" * 60 + "\n")
+                job.log(f"Aligned {len(new_file_paths)} images\n")
+                job.log(f"Files saved to: {temp_dir}\n")
                 
             except Exception as e:
-                console_window.append_text(f"\nERROR during saving: {str(e)}\n")
+                job.log(f"\nERROR during saving: {str(e)}\n")
                 QMessageBox.critical(self, "Alignment Error", f"Error during saving: {str(e)}")
             finally:
                 # Final memory cleanup
                 import gc
                 gc.collect()
-                console_window.append_text("Final memory cleanup completed\n")
+                job.log("Final memory cleanup completed\n")
+                job.finish()
             
         self._align_thread.finished.connect(on_finished)
         self._align_thread.start()
@@ -398,7 +398,6 @@ class ImageOperationsMixin:
 
     def platesolve_all_images(self):
         """Platesolve all loaded images using astrometry.net."""
-        from astropipes.gui.common.console_window import ConsoleOutputWindow
         from astropipes.gui.library.threads import PlatesolvingThread
         
         # Minimal wrapper for .path attribute
@@ -411,8 +410,7 @@ class ImageOperationsMixin:
             QMessageBox.warning(self, "No files", "No FITS files loaded to platesolve.")
             return
         
-        console_window = ConsoleOutputWindow("Platesolving All Files", self)
-        console_window.show_and_raise()
+        job = self.console_window.start_job("Platesolving all files", on_cancel=lambda: cancelled.update({"flag": True}))
         queue = list(files)
         results = []
         cancelled = {"flag": False}
@@ -422,10 +420,12 @@ class ImageOperationsMixin:
         
         def next_in_queue():
             if cancelled["flag"]:
-                console_window.append_text("\nPlatesolving cancelled by user.\n")
+                job.log("\nPlatesolving cancelled by user.\n")
+                job.finish()
                 return
             if not queue:
-                console_window.append_text("\nAll files platesolved.\n")
+                job.log("\nAll files platesolved.\n")
+                job.finish()
                 # Reload all loaded files after platesolving
                 current_index = self.current_file_index
                 loaded_files_copy = list(self.loaded_files)
@@ -444,15 +444,15 @@ class ImageOperationsMixin:
             
             fits_file = queue.pop(0)
             fits_path = fits_file.path
-            console_window.append_text(f"\nPlatesolving: {fits_path}\n")
+            job.log(f"\nPlatesolving: {fits_path}\n")
             thread = PlatesolvingThread(fits_path)
             self._platesolving_threads.append(thread)
-            thread.output.connect(console_window.append_text)
+            thread.output.connect(job.log)
             
             def on_finished(result):
                 results.append(result)
                 msg = self._format_platesolving_result(result)
-                console_window.append_text(f"\n{msg}\n")
+                job.log(f"\n{msg}\n")
                 if thread in self._platesolving_threads:
                     self._platesolving_threads.remove(thread)
                 next_in_queue()
@@ -460,12 +460,10 @@ class ImageOperationsMixin:
             thread.finished.connect(on_finished)
             thread.start()
         
-        console_window.cancel_requested.connect(lambda: cancelled.update({"flag": True}))
         next_in_queue()
 
     def calibrate_all_images(self):
         """Calibrate all loaded images using bias, dark, and flat frames."""
-        from astropipes.gui.common.console_window import ConsoleOutputWindow
         from astropipes.gui.library.threads import CalibrationThread
         
         # Minimal wrapper for .path attribute
@@ -478,8 +476,7 @@ class ImageOperationsMixin:
             QMessageBox.warning(self, "No files", "No FITS files loaded to calibrate.")
             return
         
-        console_window = ConsoleOutputWindow("Calibrating All Files", self)
-        console_window.show_and_raise()
+        job = self.console_window.start_job("Calibrating all files", on_cancel=lambda: cancelled.update({"flag": True}))
         queue = list(files)
         results = []
         cancelled = {"flag": False}
@@ -489,13 +486,15 @@ class ImageOperationsMixin:
         
         def next_in_queue():
             if cancelled["flag"]:
-                console_window.append_text("\nCalibration cancelled by user.\n")
+                job.log("\nCalibration cancelled by user.\n")
+                job.finish()
                 return
             if not queue:
                 # Check for errors
                 errors = [r for r in results if not r.get('success')]
                 if errors:
-                    console_window.append_text("\nCalibration failed for one or more files. No files were replaced.\n")
+                    job.log("\nCalibration failed for one or more files. No files were replaced.\n")
+                    job.finish()
                     QMessageBox.critical(self, "Calibration Error", "Calibration failed for one or more files. No files were replaced.")
                     return
                 # All succeeded: replace loaded files with calibrated equivalents
@@ -510,15 +509,16 @@ class ImageOperationsMixin:
                 self.update_image_count_label()
                 self.update_align_button_visibility()
                 self.update_platesolve_button_visibility()
-                console_window.append_text("\nAll files calibrated and loaded.\n")
+                job.log("\nAll files calibrated and loaded.\n")
+                job.finish()
                 return
             
             fits_file = queue.pop(0)
             fits_path = fits_file.path
-            console_window.append_text(f"\nCalibrating: {fits_path}\n")
+            job.log(f"\nCalibrating: {fits_path}\n")
             thread = CalibrationThread(fits_path)
             self._calibration_threads.append(thread)
-            thread.output.connect(console_window.append_text)
+            thread.output.connect(job.log)
             
             def on_finished(result):
                 results.append(result)
@@ -529,12 +529,10 @@ class ImageOperationsMixin:
             thread.finished.connect(on_finished)
             thread.start()
         
-        console_window.cancel_requested.connect(lambda: cancelled.update({"flag": True}))
         next_in_queue() 
 
     def calibrate_current_image(self):
         """Calibrate the currently displayed image using bias, dark, and flat frames."""
-        from astropipes.gui.common.console_window import ConsoleOutputWindow
         from astropipes.gui.library.threads import CalibrationThread
         
         if not self.loaded_files:
@@ -543,12 +541,11 @@ class ImageOperationsMixin:
         
         current_file = self.loaded_files[self.current_file_index]
         
-        console_window = ConsoleOutputWindow("Calibrating Current File", self)
-        console_window.show_and_raise()
+        job = self.console_window.start_job("Calibrating current file")
         
         # Store thread as instance variable to prevent premature destruction
         self._calibrate_current_thread = CalibrationThread(current_file)
-        self._calibrate_current_thread.output.connect(console_window.append_text)
+        self._calibrate_current_thread.output.connect(job.log)
         
         def on_finished(result):
             if result.get('success'):
@@ -564,11 +561,13 @@ class ImageOperationsMixin:
                 self.update_image_count_label()
                 self.update_align_button_visibility()
                 self.update_platesolve_button_visibility()
-                console_window.append_text("\nFile calibrated and loaded.\n")
+                job.log("\nFile calibrated and loaded.\n")
+                job.finish()
             else:
-                console_window.append_text("\nCalibration failed.\n")
+                job.log("\nCalibration failed.\n")
+                job.finish()
                 QMessageBox.critical(self, "Calibration Error", "Calibration failed for the current file.")
-            
+
             # Clean up thread reference
             self._calibrate_current_thread = None
         
@@ -577,7 +576,6 @@ class ImageOperationsMixin:
 
     def platesolve_current_image(self):
         """Platesolve the currently displayed image using astrometry.net."""
-        from astropipes.gui.common.console_window import ConsoleOutputWindow
         from astropipes.gui.library.threads import PlatesolvingThread
         
         if not self.loaded_files:
@@ -586,16 +584,16 @@ class ImageOperationsMixin:
         
         current_file = self.loaded_files[self.current_file_index]
         
-        console_window = ConsoleOutputWindow("Platesolving Current File", self)
-        console_window.show_and_raise()
+        job = self.console_window.start_job("Platesolving current file")
         
         # Store thread as instance variable to prevent premature destruction
         self._platesolve_current_thread = PlatesolvingThread(current_file)
-        self._platesolve_current_thread.output.connect(console_window.append_text)
+        self._platesolve_current_thread.output.connect(job.log)
         
         def on_finished(result):
             msg = self._format_platesolving_result(result)
-            console_window.append_text(f"\n{msg}\n")
+            job.log(f"\n{msg}\n")
+            job.finish()
             
             if hasattr(result, 'success') and result.success:
                 # Reload all files after platesolving to ensure cache is consistent
