@@ -71,7 +71,7 @@ Everything written under `PROCESSED_PATH` is generated and can be recreated:
 | `substacks/` | Motion-tracked substacks |
 | `daily_stacks/` | Daily stacks from the Library |
 | `session_stacks_work/` | Aligned frames used for session stacks |
-| `regions/` | REF / NEW / DIFF images of each region: output of **Generate region views**, and one `<YYYY-MM-DD>/` folder per night from automatic processing |
+| `regions/` | REF / NEW / DIFF images of each region: output of **Generate diff files**, and one `<YYYY-MM-DD>/` folder per night from automatic processing |
 
 **Database → Cleanup temp directories** in the Library empties `solved`, `calibrated`, `stacked`, `aligned`, `substacks` and `session_stacks_work`.
 
@@ -128,9 +128,10 @@ Scans, plate solving, calibration, stacking and the other long jobs write their 
   - All stacks of a target are aligned to the same reference frame, recorded in the `ALIGNREF` header, so they line up across nights and filters.
   - Existing stacks are skipped.
   - New stacks are added to the library and plate-solved.
-- **Generate region views:** copies the reference (`-REF`, see [Difference images](#difference-images)) and newest (`-NEW`) view of each region into `PROCESSED_PATH/regions/`, one set per filter, for quick comparison, along with their difference image (`-DIFF`, see [Difference images](#difference-images)).
-  - **All targets:** every region of every follow-up target, with the newest view in each filter. Missing region views are generated first: each region is cropped from every session stack that contains it, into `STACKS_PATH/<Target>/views/<Region>/`, and the views show up in the region's detail view.
-  - **Recent targets:** only the regions covered by the stacks of the most recent observing session (light frames more than 12 hours apart start a new session), in the filters of that session. It doesn't generate missing views.
+- **Generate region views:** crops every region from each session stack of its target that contains it, into PNG files in `STACKS_PATH/<Target>/views/<Region>/`. The views show up in the region's detail view. Existing views are skipped.
+- **Generate diff files:** copies the reference (`-REF`) and newest (`-NEW`) view of each region into `PROCESSED_PATH/regions/`, one set per filter, along with their difference image (`-DIFF`, see [Difference images](#difference-images)). It only uses existing views, so run **Generate region views** first after a new night; the log lists the stacks that have no view yet.
+  - **All regions:** every region, with the newest view in each filter.
+  - **Recent regions:** only the regions covered by the stacks of the most recent observing session (light frames more than 12 hours apart start a new session), in the filters of that session.
   - File names start with the region, filter and role, so they sort by region, then filter, then DIFF / NEW / REF, followed by each stack's night date and binning, e.g. `NGC 2997 - 01-L-DIFF_2026-12-20_vs_2026-11-02_bin2x2.png`, `…-L-NEW_2026-12-20_bin2x2.png` and `…-L-REF_2026-11-02_bin2x2.png` (the DIFF takes REF's binning, since it is computed on REF's pixels).
   - A new set replaces the region's earlier files in the same filter, whatever their dates, and leaves its other filters alone, so the folder holds at most one REF / NEW / DIFF set per region and filter. The automatic `regions/<YYYY-MM-DD>/` folders work the same way.
 
@@ -228,7 +229,7 @@ To use a settings file other than the default, uncomment the `ASTROPIPES_CONFIG`
 
 ## Difference images
 
-Each REF / NEW pair of a region comes with a difference image, to help spot supernovae and other new sources: `<Region>-<Filter>-DIFF_<NEW date>_vs_<REF date>_bin<N>.png` next to the `-<Filter>-REF_…` and `-<Filter>-NEW_…` PNGs (see [Actions menu](#actions-menu) for the naming), plus the matching `-<Filter>-DIFF_….fits` in automatic processing (not in **Generate region views**).
+Each REF / NEW pair of a region comes with a difference image, to help spot supernovae and other new sources: `<Region>-<Filter>-DIFF_<NEW date>_vs_<REF date>_bin<N>.png` next to the `-<Filter>-REF_…` and `-<Filter>-NEW_…` PNGs (see [Actions menu](#actions-menu) for the naming), plus the matching `-<Filter>-DIFF_….fits` in automatic processing (not in **Generate diff files**).
 
 - It is computed from the two session stacks behind the views, not from the PNGs. NEW is reprojected onto REF's pixels, the sharper of the two is blurred to the other's seeing with a kernel fitted on the field stars, NEW is scaled to REF's brightness, and REF is subtracted. The sky level and gradients (moonlight) are removed.
 - REF is the oldest view in the same filter as NEW, unless another stack was chosen as reference. If there is none, or the region has fewer than 3 usable stars, there is no difference image and the log says why.

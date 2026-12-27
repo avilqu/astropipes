@@ -9,7 +9,8 @@ def create_menu_bar(
     on_refresh=None,
     on_cleanup=None,
     on_generate_session_stacks=None,
-    on_regions_update=None,
+    on_generate_region_views=None,
+    on_generate_region_diffs=None,
     console=None,
 ):
     """Create the menu bar with File, Database, Actions and View menus, and connect actions to callbacks.
@@ -45,22 +46,27 @@ def create_menu_bar(
     actions_menu = None
     if (
         on_generate_session_stacks is not None
-        or on_regions_update is not None
+        or on_generate_region_views is not None
+        or on_generate_region_diffs is not None
     ):
         actions_menu = menubar.addMenu("Actions")
     if actions_menu is not None and on_generate_session_stacks is not None:
         gen_session = QAction("Generate session stacks", parent)
         gen_session.triggered.connect(on_generate_session_stacks)
         actions_menu.addAction(gen_session)
-    if actions_menu is not None and on_regions_update is not None:
-        # on_regions_update(recent_only): REF / NEW / DIFF exports into PROCESSED_PATH/regions/
-        regions_menu = actions_menu.addMenu("Generate region views")
-        all_targets = QAction("All targets", parent)
-        all_targets.triggered.connect(lambda: on_regions_update(False))
-        regions_menu.addAction(all_targets)
-        recent_targets = QAction("Recent targets", parent)
-        recent_targets.triggered.connect(lambda: on_regions_update(True))
-        regions_menu.addAction(recent_targets)
+    if actions_menu is not None and on_generate_region_views is not None:
+        region_views = QAction("Generate region views", parent)
+        region_views.triggered.connect(lambda: on_generate_region_views())
+        actions_menu.addAction(region_views)
+    if actions_menu is not None and on_generate_region_diffs is not None:
+        # on_generate_region_diffs(recent_only): REF / NEW / DIFF files in PROCESSED_PATH/regions/
+        diffs_menu = actions_menu.addMenu("Generate diff files")
+        all_regions = QAction("All regions", parent)
+        all_regions.triggered.connect(lambda: on_generate_region_diffs(False))
+        diffs_menu.addAction(all_regions)
+        recent_regions = QAction("Recent regions", parent)
+        recent_regions.triggered.connect(lambda: on_generate_region_diffs(True))
+        diffs_menu.addAction(recent_regions)
 
     if console is not None:
         view_menu = menubar.addMenu("View")
