@@ -38,6 +38,8 @@ class LeftPanel(QWidget):
         super().__init__(parent)
         # region_id -> stack count in field (filled after user opens a region; session-only)
         self._region_stack_counts: dict[int, int] = {}
+        # category name -> QLabel showing "<b>Name</b> (count)"
+        self._category_labels: dict[str, QLabel] = {}
         layout = QVBoxLayout(self)
         self.menu_tree = QTreeWidget()
         self.menu_tree.setHeaderHidden(True)
@@ -152,6 +154,33 @@ class LeftPanel(QWidget):
 
         self.menu_tree.currentItemChanged.connect(self._emit_selection)
 
+    def _update_category_counts(self):
+        """Show the number of children next to each list category, e.g. "Regions (128)"."""
+        for item, name in (
+            (self.targets_item, "Targets"),
+            (self.dates_item, "Dates"),
+            (self.followup_item, "Stacks"),
+            (self.regions_item, "Regions"),
+        ):
+            label = self._category_labels.get(name)
+            if label is None:
+                # Item text can only have one font, so a label widget draws the
+                # bold title with the count in regular weight.
+                row = QWidget()
+                row.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+                lay = QHBoxLayout(row)
+                lay.setContentsMargins(3, 1, 0, 1)
+                label = QLabel()
+                label.setTextFormat(Qt.TextFormat.RichText)
+                label.setStyleSheet("color: #ffffff; font-size: 14px;")
+                lay.addWidget(label, 0, Qt.AlignmentFlag.AlignVCenter)
+                item.setText(0, "")
+                self.menu_tree.setItemWidget(item, 0, row)
+                self._category_labels[name] = label
+            label.setText(
+                f'<b>{name}</b> <span style="color: #999999;">({item.childCount()})</span>'
+            )
+
     def _region_item_label(self, region_name: str, region_id: int) -> str:
         count = self._region_stack_counts.get(region_id)
         if count is None:
@@ -231,6 +260,7 @@ class LeftPanel(QWidget):
             item = QTreeWidgetItem(self.followup_item, [f"{target} ({n})"])
             item.setData(0, Qt.ItemDataRole.UserRole, target)
             item.setForeground(0, self.darker_brush)
+        self._update_category_counts()
 
     def _repopulate_regions_children(self):
         """Refresh Regions subtree from the database."""
@@ -241,6 +271,7 @@ class LeftPanel(QWidget):
             item = QTreeWidgetItem(self.regions_item, [label])
             item.setData(0, Qt.ItemDataRole.UserRole, region.id)
             item.setForeground(0, self.darker_brush)
+        self._update_category_counts()
 
     def _emit_selection(self, current, previous):
         if current is self.obslog_item:
@@ -877,6 +908,7 @@ class LeftPanel(QWidget):
                 count = db.get_file_count_by_date(date)
                 item = QTreeWidgetItem(self.dates_item, [f"{date} ({count})"])
                 item.setForeground(0, self.darker_brush)
+        self._update_category_counts()
 
     def repopulate_regions(self):
         """Refresh only the Regions sidebar section."""
