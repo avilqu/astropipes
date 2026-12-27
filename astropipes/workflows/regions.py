@@ -1,10 +1,12 @@
 """
 Region-of-interest workflows: PNG views of regions on session stacks (recorded in the library),
-and export of the REF / NEW views per region for the latest session. REF is the oldest stack in
+and export of the REF / NEW / DIFF images per region and filter, for the latest session or for
+all follow-up targets. REF is the oldest stack in
 NEW's filter, unless a stack was chosen as reference for the target and filter.
 """
 
 import os
+import re
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +18,7 @@ from astropipes.config import settings
 from astropipes.core import paths
 from astropipes.core.naming import normalize_object_name
 from astropipes.db import get_db_manager
+from astropipes.fits.metadata import binning_from_header, parse_date_obs
 from astropipes.processing.difference import difference_region, write_difference_fits
 from astropipes.regions.geometry import SkyRegion, crop_region_from_fits, region_in_image_field
 from astropipes.regions.views import (
@@ -107,35 +110,6 @@ def generate_views_for_region(
     return {"generated": generated, "skipped": skipped, "errors": errors}
 
 
-def generate_all_region_views(log, should_cancel) -> dict:
-    """Generate PNG views of every region of interest on every session stack that contains it."""
-    results = {"success": True, "regions": 0, "generated": 0, "skipped": 0, "errors": []}
-    db = get_db_manager()
-    regions = db.get_all_regions()
-    if not regions:
-        return {"success": False, "error": "No regions of interest defined."}
-
-    stacks = [f for f in db.get_all_fits_files() if paths.is_session_stack_fits_file(f)]
-    if not stacks:
-        return {"success": False, "error": "No session stacks in the database."}
-
-    log(f"Found {len(regions)} region(s), {len(stacks)} stack(s).\n\n")
-
-    for region in regions:
-        if should_cancel():
-            results["cancelled"] = True
-            break
-        log(f"Region: {region.name} (target {region.target})\n")
-        sub = generate_views_for_region(region, stacks, log=log, should_cancel=should_cancel)
-        results["regions"] += 1
-        results["generated"] += sub.get("generated", 0)
-        results["skipped"] += sub.get("skipped", 0)
-        for err in sub.get("errors", []):
-            results["errors"].append((region.name, err))
-
-    return results
-
-
 def update_region_views_for_new_stacks(target, new_stack_paths, dest_dir: Path, log, should_cancel) -> dict:
     """
     PNG views of the target's regions on all of its session stacks (only missing PNGs are
@@ -172,12 +146,12 @@ def update_region_views_for_new_stacks(target, new_stack_paths, dest_dir: Path, 
         if not new_views:
             continue
         views.sort(key=_view_sort_key)
-        new_views.sort(key=_view_sort_key)
-        new_view = new_views[-1]
-        ref_view = _reference_view(views, new_view, region.target, log)
-        copied, errs = export_region_pair(region, ref_view, new_view, dest_dir, log, overwrite=True)
-        results["exported"] += copied
-        results["errors"].extend(errs)
+        for filter_name, new_view in _newest_view_per_filter(new_views):
+            log(f"  {filter_name or 'no filter'}:\n")
+            ref_view = _reference_view(views, new_view, region.target, log)
+            copied, errs = export_region_pair(region, ref_view, new_view, dest_dir, log)
+            results["exported"] += copied
+            results["errors"].extend(errs)
 
     return results
 
@@ -189,6 +163,14 @@ def _view_sort_key(view) -> datetime:
         return datetime.fromtimestamp(os.path.getmtime(view.png_path))
     except OSError:
         return datetime.min
+
+
+def _newest_view_per_filter(views):
+    """[(filter, newest view in that filter)] for views, by filter name (stack FITS header)."""
+    newest = {}
+    for v in sorted(views, key=_view_sort_key):
+        newest[_stack_filter(v.stack_fits_path)] = v
+    return sorted(newest.items())
 
 
 def _stack_filter(stack_fits_path) -> str:
@@ -234,57 +216,122 @@ def _log_reference(log, ref_view, target):
     log(f"    REF: {os.path.basename(ref_view.stack_fits_path)} ({reason})\n")
 
 
-def _region_export_filename(region_name: str, role: str) -> str:
-    """Build dest name like 'NGC 2997 - 01-NEW.png' (role is REF or NEW)."""
+_EXPORT_ROLES = ("REF", "NEW", "DIFF")
+
+
+def _safe_name_part(text) -> str:
+    """Text made safe for a file name (spaces and path separators become underscores)."""
+    return re.sub(r"[^\w\-.]+", "_", str(text)).strip("_")
+
+
+def _safe_region_name(region_name: str) -> str:
     safe = region_name
     for ch in ("/", "\\"):
         safe = safe.replace(ch, "_")
-    return f"{safe}-{role}.png"
+    return safe
 
 
-def _unique_dest_path(dest_dir: Path, basename: str) -> Path:
-    dest = dest_dir / basename
-    if not dest.exists():
-        return dest
-    stem = Path(basename).stem
-    suffix = Path(basename).suffix
-    n = 2
-    while True:
-        candidate = dest_dir / f"{stem}_{n}{suffix}"
-        if not candidate.exists():
-            return candidate
-        n += 1
+def _view_stack_info(view) -> dict:
+    """Night date (YYYY-MM-DD), filter and binning of the session stack behind a region view,
+    from its FITS header (DATE-OBS falls back to the view's date). Missing values are ''."""
+    header = {}
+    try:
+        header = fits.getheader(view.stack_fits_path, ext=0)
+    except Exception:
+        pass
+    date_obs = parse_date_obs(header.get("DATE-OBS")) or view.date_obs
+    return {
+        "date": f"{date_obs:%Y-%m-%d}" if date_obs else "",
+        "filter": _safe_name_part(header.get("FILTER") or ""),
+        "binning": f"bin{binning_from_header(header)}" if header else "",
+    }
 
 
-def export_region_pair(region, ref_view, new_view, dest_dir: Path, log, *, overwrite=False, diff_fits=True):
+def _region_export_prefix(region_name: str, filter_part: str, role: str) -> str:
+    """'<Region>-<Filter>-<ROLE>', or '<Region>-<ROLE>' when the filter is unknown."""
+    safe = _safe_region_name(region_name)
+    return f"{safe}-{filter_part}-{role}" if filter_part else f"{safe}-{role}"
+
+
+def _region_export_stems(region_name: str, ref: dict, new: dict) -> dict:
     """
-    Copy a region's REF and NEW view PNGs into dest_dir as <Region>-REF.png / <Region>-NEW.png,
-    then write the difference image <Region>-DIFF.png, and <Region>-DIFF.fits when diff_fits
-    (see write_region_difference).
-    Without overwrite, existing files are kept and the copies get a _2, _3… suffix.
+    File stems (no extension) of a region's exported views, by role, e.g.
+      NGC 2997 - 01-L-DIFF_2026-12-20_vs_2026-11-02_bin2x2
+      NGC 2997 - 01-L-NEW_2026-12-20_bin2x2
+      NGC 2997 - 01-L-REF_2026-11-02_bin2x2
+    Region, filter and role come first, so files sort by region, then filter, then
+    DIFF / NEW / REF. ref and new are _view_stack_info() of the two views. DIFF is on REF's
+    pixels, so it carries REF's binning.
+    """
+    filter_part = new["filter"] or ref["filter"]
+
+    def stem(role, *parts):
+        return "_".join([_region_export_prefix(region_name, filter_part, role)] + [p for p in parts if p])
+
+    dates = f"{new['date']}_vs_{ref['date']}" if new["date"] and ref["date"] else new["date"]
+    return {
+        "REF": stem("REF", ref["date"], ref["binning"]),
+        "NEW": stem("NEW", new["date"], new["binning"]),
+        "DIFF": stem("DIFF", dates, ref["binning"]),
+    }
+
+
+def _remove_region_exports(region_name: str, filter_part: str, dest_dir: Path, log):
+    """
+    Delete a region's earlier REF / NEW / DIFF files of one filter (filter_part, as in the file
+    names) in dest_dir, whatever nights they came from, so a regenerated set doesn't sit next to
+    a stale one. Files of the region's other filters are kept. Also removes files of that filter
+    named the earlier way (<Region>-REF_<date>_<Filter>_bin…), and <Region>-REF.png style files,
+    which don't say their filter.
+    """
+    if not dest_dir.is_dir():
+        return
+    region = re.escape(_safe_region_name(region_name))
+    roles = f"(?:{'|'.join(_EXPORT_ROLES)})"
+    filt = re.escape(filter_part)
+    date = r"\d{4}-\d{2}-\d{2}"
+    dates = rf"_{date}(?:_vs_{date})?"
+    tail = r"(?:_\d+)?\.(?:png|fits)"
+    current = rf"{region}-{filt + '-' if filter_part else ''}{roles}(?:{dates})?(?:_bin\d+x\d+)?"
+    earlier = rf"{region}-{roles}(?:{dates}{'_' + filt if filter_part else ''}(?:_bin\d+x\d+)?)?"
+    pattern = re.compile(rf"(?:{current}|{earlier}){tail}")
+    for entry in dest_dir.iterdir():
+        if pattern.fullmatch(entry.name):
+            try:
+                entry.unlink()
+            except OSError as e:
+                log(f"    ! Could not remove {entry.name}: {e}\n")
+
+
+def export_region_pair(region, ref_view, new_view, dest_dir: Path, log, *, diff_fits=True):
+    """
+    Copy a region's REF and NEW view PNGs into dest_dir, then write their difference image
+    (DIFF .png, and .fits when diff_fits, see write_region_difference). File names carry each
+    stack's date, filter and binning (see _region_export_stems). The region's earlier files in
+    NEW's filter in dest_dir are replaced (see _remove_region_exports), so dest_dir holds at most
+    one REF / NEW / DIFF set per region and filter.
     Returns (number copied, [(region name, error)]).
     """
     copied = 0
     errors = []
-    new_dest = None
+    ref_info = _view_stack_info(ref_view)
+    new_info = _view_stack_info(new_view)
+    stems = _region_export_stems(region.name, ref_info, new_info)
+    _remove_region_exports(region.name, new_info["filter"], dest_dir, log)
+    new_copied = False
     for role, view in (("REF", ref_view), ("NEW", new_view)):
-        basename = _region_export_filename(region.name, role)
-        dest = dest_dir / basename if overwrite else _unique_dest_path(dest_dir, basename)
+        dest = dest_dir / f"{stems[role]}.png"
         try:
             shutil.copy2(Path(view.png_path), dest)
             copied += 1
             log(f"    → {dest.name}\n")
-            if role == "NEW":
-                new_dest = dest
+            new_copied = new_copied or role == "NEW"
         except OSError as e:
             errors.append((region.name, str(e)))
             log(f"    ✗ {role}: {e}\n")
-    if new_dest is not None and settings.REGION_DIFF_ENABLED:
-        # Same suffix as the NEW copy, so the three files of a pair sort together
-        stem = new_dest.stem
-        i = stem.rfind("-NEW")
+    if new_copied and settings.REGION_DIFF_ENABLED:
         write_region_difference(
-            region, ref_view, new_view, dest_dir / f"{stem[:i]}-DIFF{stem[i + 4:]}", log,
+            region, ref_view, new_view, dest_dir / stems["DIFF"], log,
             write_fits=diff_fits,
         )
     return copied, errors
@@ -340,8 +387,9 @@ def _stack_in_session_window(stack, session_start: datetime, session_end: dateti
 def run_latest_regions_update(log=None, should_cancel=None) -> dict:
     """
     Find the latest observing session, its session stacks and region views, then copy
-    the reference (see _reference_view) and newest PNG per region into PROCESSED_PATH/regions/ (flat folder),
-    as RegionName-REF.png and RegionName-NEW.png for easy alphabetical browsing.
+    the reference (see _reference_view) and newest PNG per region and filter into PROCESSED_PATH/regions/ (flat folder),
+    as <Region>-<Filter>-REF_… / -NEW_… / -DIFF_… (see _region_export_stems) for easy alphabetical
+    browsing, replacing the earlier set of each region and filter.
     """
     log = log or (lambda _m: None)
     db = get_db_manager()
@@ -423,18 +471,19 @@ def run_latest_regions_update(log=None, should_cancel=None) -> dict:
             continue
 
         all_views.sort(key=_view_sort_key)
-        session_views.sort(key=_view_sort_key)
-        new_view = session_views[-1]
-        ref_view = _reference_view(all_views, new_view, region.target)
+        newest_per_filter = _newest_view_per_filter(session_views)
 
         log(
             f"  {region.name} ({region.target}): "
-            f"{len(session_views)} session view(s), {len(all_views)} total — copying REF + NEW\n"
+            f"{len(session_views)} session view(s), {len(all_views)} total — copying REF + NEW for "
+            f"{', '.join(f or 'no filter' for f, _ in newest_per_filter)}\n"
         )
-        _log_reference(log, ref_view, region.target)
-        n, errs = export_region_pair(region, ref_view, new_view, dest_dir, log, diff_fits=False)
-        copied += n
-        errors.extend(errs)
+        for filter_name, new_view in newest_per_filter:
+            log(f"   {filter_name or 'no filter'}:\n")
+            ref_view = _reference_view(all_views, new_view, region.target, log)
+            n, errs = export_region_pair(region, ref_view, new_view, dest_dir, log, diff_fits=False)
+            copied += n
+            errors.extend(errs)
 
     if copied == 0 and not errors:
         return {
@@ -456,6 +505,66 @@ def run_latest_regions_update(log=None, should_cancel=None) -> dict:
         "errors": errors,
     }
 
+
+
+def run_all_regions_update(log=None, should_cancel=None) -> dict:
+    """
+    For every region of every follow-up target, write the missing PNG views on its session
+    stacks, then copy the reference (see _reference_view) and newest view of each filter into
+    PROCESSED_PATH/regions/ (flat folder) with their difference image, replacing the earlier set
+    of each region and filter (see export_region_pair).
+    """
+    log = log or (lambda _m: None)
+    should_cancel = should_cancel or (lambda: False)
+    db = get_db_manager()
+    targets = set(db.follow_up_get_targets())
+    if not targets:
+        return {"success": False, "error": "No targets are flagged for follow-up."}
+    regions = [r for r in db.get_all_regions() if r.target in targets]
+    if not regions:
+        return {"success": False, "error": "No regions of interest defined for the follow-up targets."}
+
+    dest_dir = Path(paths.work_dir("regions"))
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    log(f"{len(regions)} region(s) on {len(targets)} follow-up target(s)\n")
+    log(f"Output folder: {dest_dir}\n\n")
+
+    results = {
+        "success": True, "regions": 0, "generated": 0, "copied": 0, "skipped_regions": 0,
+        "dest_dir": str(dest_dir), "errors": [],
+    }
+    stacks_by_target = {}
+    for region in sorted(regions, key=lambda r: (r.target, r.name)):
+        if should_cancel():
+            results["cancelled"] = True
+            break
+        if region.target not in stacks_by_target:
+            stacks_by_target[region.target] = [
+                f for f in db.get_files_by_target(region.target) if paths.is_session_stack_fits_file(f)
+            ]
+        log(f"  {region.name} ({region.target})\n")
+        sub = generate_views_for_region(
+            region, stacks_by_target[region.target], log=log, should_cancel=should_cancel
+        )
+        results["generated"] += sub.get("generated", 0)
+        results["errors"].extend((region.name, err) for err in sub.get("errors", []))
+
+        views = sorted(
+            (v for v in db.get_region_views(region.id) if v.png_path and os.path.isfile(v.png_path)),
+            key=_view_sort_key,
+        )
+        if not views:
+            results["skipped_regions"] += 1
+            log("    no PNG views (no session stack covers it) — skipped\n")
+            continue
+        results["regions"] += 1
+        for filter_name, new_view in _newest_view_per_filter(views):
+            log(f"   {filter_name or 'no filter'}:\n")
+            ref_view = _reference_view(views, new_view, region.target, log)
+            n, errs = export_region_pair(region, ref_view, new_view, dest_dir, log, diff_fits=False)
+            results["copied"] += n
+            results["errors"].extend(errs)
+    return results
 
 
 def _stack_target_and_filter(stack_path):
@@ -515,7 +624,7 @@ def regenerate_latest_comparisons(target, filter_name, log, should_cancel) -> di
         log(f"Region: {region.name} → {dest_dir}\n")
         log(f"    NEW: {os.path.basename(new_view.stack_fits_path)}\n")
         ref_view = _reference_view(views, new_view, target, log)
-        copied, errs = export_region_pair(region, ref_view, new_view, dest_dir, log, overwrite=True)
+        copied, errs = export_region_pair(region, ref_view, new_view, dest_dir, log)
         results["regions"] += 1
         results["exported"] += copied
         results["errors"].extend(errs)

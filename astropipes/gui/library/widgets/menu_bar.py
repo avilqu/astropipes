@@ -9,8 +9,7 @@ def create_menu_bar(
     on_refresh=None,
     on_cleanup=None,
     on_generate_session_stacks=None,
-    on_generate_region_views=None,
-    on_latest_regions_update=None,
+    on_regions_update=None,
 ):
     """Create the menu bar with File, Database, and Actions menus, and connect actions to callbacks."""
     menubar = parent.menuBar() if hasattr(parent, 'menuBar') else QMenuBar(parent)
@@ -44,21 +43,21 @@ def create_menu_bar(
     actions_menu = None
     if (
         on_generate_session_stacks is not None
-        or on_generate_region_views is not None
-        or on_latest_regions_update is not None
+        or on_regions_update is not None
     ):
         actions_menu = menubar.addMenu("Actions")
     if actions_menu is not None and on_generate_session_stacks is not None:
         gen_session = QAction("Generate session stacks", parent)
         gen_session.triggered.connect(on_generate_session_stacks)
         actions_menu.addAction(gen_session)
-    if actions_menu is not None and on_generate_region_views is not None:
-        gen_views = QAction("Generate all Region of interest views", parent)
-        gen_views.triggered.connect(on_generate_region_views)
-        actions_menu.addAction(gen_views)
-    if actions_menu is not None and on_latest_regions_update is not None:
-        latest_regions = QAction("Latest regions update", parent)
-        latest_regions.triggered.connect(on_latest_regions_update)
-        actions_menu.addAction(latest_regions)
+    if actions_menu is not None and on_regions_update is not None:
+        # on_regions_update(recent_only): REF / NEW / DIFF exports into PROCESSED_PATH/regions/
+        regions_menu = actions_menu.addMenu("Generate region views")
+        all_targets = QAction("All targets", parent)
+        all_targets.triggered.connect(lambda: on_regions_update(False))
+        regions_menu.addAction(all_targets)
+        recent_targets = QAction("Recent targets", parent)
+        recent_targets.triggered.connect(lambda: on_regions_update(True))
+        regions_menu.addAction(recent_targets)
 
     return menubar 

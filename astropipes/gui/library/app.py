@@ -28,7 +28,10 @@ from astropipes.gui.common.console_window import ConsoleOutputWindow
 from astropipes.core.log import configure_logging
 from astropipes.gui.common.app import create_application
 from astropipes.gui.common.jobs import JobThread
-from astropipes.workflows.regions import generate_all_region_views, run_latest_regions_update
+from astropipes.workflows.regions import (
+    run_all_regions_update,
+    run_latest_regions_update,
+)
 from astropipes.workflows.stacking import generate_follow_up_session_stacks
 from astropipes.config import settings
 from astropipes.core import paths
@@ -66,8 +69,7 @@ class AstroLibraryGUI(QMainWindow):
             self.refresh_database,
             self.cleanup_temp_directories,
             self.generate_session_stacks,
-            self.generate_region_views,
-            self.latest_regions_update,
+            self.regions_update,
         )
         
         # Create central widget
@@ -580,90 +582,54 @@ class AstroLibraryGUI(QMainWindow):
         cw.cancel_requested.connect(self._session_stacks_thread.stop)
         self._session_stacks_thread.start()
 
-    def generate_region_views(self):
-        """Generate PNG crops for every ROI on every session stack in the field."""
-        db = get_db_manager()
-        if not db.get_all_regions():
-            QMessageBox.information(
-                self,
-                "No regions",
-                "Define at least one region of interest in the FITS viewer first.",
-            )
+    def regions_update(self, recent_only: bool):
+        """Copy the REF / NEW region views of each filter, with their difference image, into
+        PROCESSED_PATH/regions/: for the latest observing session (recent_only) or for all
+        follow-up targets."""
+        title = "Region views: " + ("recent targets" if recent_only else "all targets")
+        if getattr(self, "_regions_update_thread", None) and self._regions_update_thread.isRunning():
+            QMessageBox.warning(self, "Busy", "A region views update is already running.")
             return
-        if getattr(self, "_region_views_thread", None) and self._region_views_thread.isRunning():
-            QMessageBox.warning(self, "Busy", "Region view generation is already running.")
-            return
-        cw = ConsoleOutputWindow("Generate region views", self)
+        cw = ConsoleOutputWindow(title, self)
         cw.clear_output()
         cw.show_and_raise()
-        self._region_views_thread = JobThread(generate_all_region_views)
-        self._region_views_thread.output.connect(cw.append_text)
+        job = run_latest_regions_update if recent_only else run_all_regions_update
+        self._regions_update_thread = JobThread(job)
+        self._regions_update_thread.output.connect(cw.append_text)
 
         def on_finished(res):
             cw.append_text("\n— Finished —\n")
             cw.close_button.setEnabled(True)
-            self.left_panel.repopulate_regions()
-            if self.last_menu_category == "region" and self.last_menu_value:
-                region = get_db_manager().get_region_by_id(int(self.last_menu_value))
-                if region:
-                    n = self.region_detail_widget.populate(region, self._session_stack_files())
-                    self.left_panel.set_region_stack_count(region.id, n, region.name)
-            gen = res.get("generated", 0)
-            skip = res.get("skipped", 0)
-            errs = res.get("errors") or []
-            if res.get("cancelled"):
-                QMessageBox.information(self, "Cancelled", "Region view generation was cancelled.")
-            elif res.get("error"):
-                QMessageBox.warning(self, "Region views", str(res.get("error")))
-            elif errs:
-                QMessageBox.warning(
-                    self,
-                    "Region views",
-                    f"Done: {gen} created, {skip} skipped, {len(errs)} error(s). See console.",
-                )
-            else:
-                QMessageBox.information(
-                    self,
-                    "Region views",
-                    f"Generated {gen} PNG(s), skipped {skip} existing.",
-                )
-
-        self._region_views_thread.finished.connect(on_finished)
-        cw.cancel_requested.connect(self._region_views_thread.stop)
-        self._region_views_thread.start()
-
-    def latest_regions_update(self):
-        """Copy the reference and newest region-view PNGs for the latest observing session."""
-        if getattr(self, "_latest_regions_thread", None) and self._latest_regions_thread.isRunning():
-            QMessageBox.warning(self, "Busy", "Latest regions update is already running.")
-            return
-        cw = ConsoleOutputWindow("Latest regions update", self)
-        cw.clear_output()
-        cw.show_and_raise()
-        self._latest_regions_thread = JobThread(run_latest_regions_update)
-        self._latest_regions_thread.output.connect(cw.append_text)
-
-        def on_finished(res):
-            cw.append_text("\n— Finished —\n")
-            cw.close_button.setEnabled(True)
+            if not recent_only:
+                self._refresh_region_views_display()
             if res.get("error"):
-                QMessageBox.warning(self, "Latest regions update", str(res.get("error")))
+                QMessageBox.warning(self, title, str(res.get("error")))
             elif res.get("errors"):
                 QMessageBox.warning(
                     self,
-                    "Latest regions update",
+                    title,
                     f"Copied {res.get('copied', 0)} file(s) with {len(res['errors'])} error(s). See console.",
                 )
             else:
+                where = f"(session {res['session_date']})" if res.get("session_date") else ""
                 QMessageBox.information(
                     self,
-                    "Latest regions update",
-                    f"Copied {res.get('copied', 0)} PNG(s) to\n{res.get('dest_dir')}\n"
-                    f"(session {res.get('session_date')}).",
+                    title,
+                    f"Copied {res.get('copied', 0)} PNG(s) to\n{res.get('dest_dir')}\n{where}".rstrip(),
                 )
 
-        self._latest_regions_thread.finished.connect(on_finished)
-        self._latest_regions_thread.start()
+        self._regions_update_thread.finished.connect(on_finished)
+        cw.cancel_requested.connect(self._regions_update_thread.stop)
+        self._regions_update_thread.start()
+
+    def _refresh_region_views_display(self):
+        """Reload the regions sidebar, and the open region's detail view, after new region views."""
+        self.left_panel.repopulate_regions()
+        if self.last_menu_category == "region" and self.last_menu_value:
+            region = get_db_manager().get_region_by_id(int(self.last_menu_value))
+            if region:
+                n = self.region_detail_widget.populate(region, self._session_stack_files())
+                self.left_panel.set_region_stack_count(region.id, n, region.name)
 
     def cleanup_temp_directories(self):
         """Delete work files under PROCESSED_PATH (see paths.CLEANABLE_WORK_DIRS)."""
