@@ -254,9 +254,9 @@ class ToolbarController:
     
     def add_console_toggle(self, console):
         """Add the console show/hide button, just before the FITS header button."""
-        console_icon = QIcon.fromTheme("utilities-terminal")
+        console_icon = QIcon.fromTheme("akonadiconsole")
         if console_icon.isNull():
-            console_icon = QIcon.fromTheme("terminal")
+            console_icon = QIcon.fromTheme("utilities-terminal")
         self.console_toggle_action = QAction(console_icon, "", self.parent)
         self.console_toggle_action.setCheckable(True)
         self.console_toggle_action.setChecked(console.isVisible())

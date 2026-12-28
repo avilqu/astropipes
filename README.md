@@ -141,7 +141,7 @@ Open it with `astropipes-viewer [files...]`, the **Astropipes Viewer** launcher 
 
 ### Toolbar
 
-- **Files:** previous/next file and a slideshow ("blink") button. Also open, close and delete the current file, the loaded-files list, the console (terminal icon, shows or hides it), and the FITS header.
+- **Files:** previous/next file and a slideshow ("blink") button. Also open, close and delete the current file, the loaded-files list, the console (shows or hides it), and the FITS header.
 - **Monitor mode:** watches `DATA_PATH` and adds new FITS files as they arrive.
 - **Zoom:** zoom 1:1, zoom to fit, and zoom to a rectangle you draw.
 - **Display:** linear or logarithmic stretch, a brightness slider, and sigma clipping of the display range.
